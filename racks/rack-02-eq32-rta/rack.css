@@ -3,6 +3,7 @@
   padding: 10px;
 }
 
+.rack-unit.rack-02 .eq-32-grid,
 .rack-unit.rack-02 .eq32-grid {
   display: grid;
   grid-template-columns: repeat(32, minmax(38px, 1fr));
