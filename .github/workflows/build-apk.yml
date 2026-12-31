@@ -1,0 +1,199 @@
+name: Build BINTORO APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install dependencies & add Android platform
+        run: |
+          npm install
+          npx cap add android || true
+          npx cap copy android
+
+      - name: Ensure Audio Permissions
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q "android.permission.RECORD_AUDIO" "$MANIFEST"; then
+            sed -i 's/<application/<uses-permission android:name="android.permission.RECORD_AUDIO" \/>\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" \/>\n    <application/' "$MANIFEST"
+          fi
+
+      - name: Write MainActivity.kt (Native Audio Routing)
+        run: |
+          mkdir -p android/app/src/main/java/com/synowski/bintoro
+          cat << 'EOF' > android/app/src/main/java/com/synowski/bintoro/MainActivity.kt
+          package com.synowski.bintoro
+
+          import android.Manifest
+          import android.content.Context
+          import android.content.pm.PackageManager
+          import android.media.*
+          import android.os.Bundle
+          import android.webkit.JavascriptInterface
+          import androidx.core.app.ActivityCompat
+          import androidx.core.content.ContextCompat
+          import com.getcapacitor.BridgeActivity
+          import kotlin.concurrent.thread
+          import kotlin.math.abs
+
+          class MainActivity : BridgeActivity() {
+              private var isRouting = false
+              private var gain = 1.0f
+              private var audioRecord: AudioRecord? = null
+              private var audioTrack: AudioTrack? = null
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  requestAudioPermission()
+                  bridge.webView.addJavascriptInterface(AudioBridge(), "AndroidAudio")
+              }
+
+              private fun requestAudioPermission() {
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                      != PackageManager.PERMISSION_GRANTED
+                  ) {
+                      ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 101)
+                  }
+              }
+
+              inner class AudioBridge {
+                  @JavascriptInterface
+                  fun startAudio(outputMode: String, initialGain: Float) {
+                      if (isRouting) return
+                      if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
+                          != PackageManager.PERMISSION_GRANTED
+                      ) {
+                          requestAudioPermission()
+                          return
+                      }
+
+                      gain = initialGain
+                      setOutput(outputMode)
+
+                      val sampleRate = 48000
+                      val channelIn = AudioFormat.CHANNEL_IN_MONO
+                      val channelOut = AudioFormat.CHANNEL_OUT_MONO
+                      val encoding = AudioFormat.ENCODING_PCM_16BIT
+
+                      val minInBuf = AudioRecord.getMinBufferSize(sampleRate, channelIn, encoding)
+                      val minOutBuf = AudioTrack.getMinBufferSize(sampleRate, channelOut, encoding)
+                      val bufferSize = maxOf(minInBuf, minOutBuf)
+
+                      audioRecord = AudioRecord(
+                          MediaRecorder.AudioSource.MIC,
+                          sampleRate,
+                          channelIn,
+                          encoding,
+                          bufferSize
+                      )
+
+                      audioTrack = AudioTrack.Builder()
+                          .setAudioAttributes(
+                              AudioAttributes.Builder()
+                                  .setUsage(AudioAttributes.USAGE_MEDIA)
+                                  .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                  .build()
+                          )
+                          .setAudioFormat(
+                              AudioFormat.Builder()
+                                  .setEncoding(encoding)
+                                  .setSampleRate(sampleRate)
+                                  .setChannelMask(channelOut)
+                                  .build()
+                          )
+                          .setBufferSizeInBytes(bufferSize)
+                          .setTransferMode(AudioTrack.MODE_STREAM)
+                          .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                          .build()
+
+                      audioRecord?.startRecording()
+                      audioTrack?.play()
+                      isRouting = true
+
+                      thread(start = true, priority = Thread.MAX_PRIORITY) {
+                          val buffer = ShortArray(bufferSize / 2)
+                          var meterCounter = 0
+
+                          while (isRouting) {
+                              val read = audioRecord?.read(buffer, 0, buffer.size) ?: 0
+                              if (read > 0) {
+                                  var peak = 0
+                                  for (i in 0 until read) {
+                                      val processed = (buffer[i] * gain).toInt()
+                                          .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                                      buffer[i] = processed.toShort()
+                                      val absVal = abs(processed)
+                                      if (absVal > peak) peak = absVal
+                                  }
+                                  audioTrack?.write(buffer, 0, read)
+
+                                  meterCounter++
+                                  if (meterCounter >= 3) {
+                                      val normLevel = peak / 32767.0f
+                                      runOnUiThread {
+                                          bridge.webView.evaluateJavascript("window.updateMeter($normLevel)", null)
+                                      }
+                                      meterCounter = 0
+                                  }
+                              }
+                          }
+                      }
+                  }
+
+                  @JavascriptInterface
+                  fun stopAudio() {
+                      isRouting = false
+                      audioRecord?.stop()
+                      audioRecord?.release()
+                      audioRecord = null
+                      audioTrack?.stop()
+                      audioTrack?.release()
+                      audioTrack = null
+                  }
+
+                  @JavascriptInterface
+                  fun setGain(newGain: Float) {
+                      gain = newGain
+                  }
+
+                  @JavascriptInterface
+                  fun setOutput(mode: String) {
+                      val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                      if (mode == "speaker") {
+                          am.mode = AudioManager.MODE_NORMAL
+                          am.isSpeakerphoneOn = true
+                      } else {
+                          am.mode = AudioManager.MODE_IN_COMMUNICATION
+                          am.isSpeakerphoneOn = false
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: bintoro-audio-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
