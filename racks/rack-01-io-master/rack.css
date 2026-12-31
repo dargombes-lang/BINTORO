@@ -184,7 +184,6 @@
   display: block !important;
 }
 
-/* Tombol Power (#engineBtn): OFF / BYPASS */
 .rack-01 #engineBtn,
 .rack-01 #engineBtn[data-power-state="off"],
 .rack-01 #engineBtn[aria-pressed="false"] {
@@ -194,7 +193,6 @@
   box-shadow: none !important;
 }
 
-/* Tombol Power (#engineBtn): ON / AKTIF */
 .rack-01 #engineBtn[data-power-state="on"],
 .rack-01 #engineBtn.is-on,
 .rack-01 #engineBtn.active-green {
