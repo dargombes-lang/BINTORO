@@ -9,14 +9,14 @@ export function initRack01(ctx = {}) {
     const outputSelect = root.querySelector("#outputSelect");
     const outChannelMode = root.querySelector("#outChannelMode");
 
-    const syncSelect = (el, value) => {
-      if (!el) return;
-      if (el.value !== value) {
-        el.value = value;
-        el.dispatchEvent(new Event("change", { bubbles: true }));
+    const syncSelect = (node, value) => {
+      if (!node) return;
+      if (node.value !== value) {
+        node.value = value;
+        node.dispatchEvent(new Event("change", { bubbles: true }));
       }
-      el.setAttribute("tabindex", "-1");
-      el.setAttribute("aria-hidden", "true");
+      node.setAttribute("tabindex", "-1");
+      node.setAttribute("aria-hidden", "true");
     };
 
     syncSelect(inputSelect, "auto-phone");
