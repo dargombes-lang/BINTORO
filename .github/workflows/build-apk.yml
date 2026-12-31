@@ -154,7 +154,13 @@ jobs:
               public int onStartCommand(Intent intent, int flags, int startId) {
                   if (intent != null && "STOP".equals(intent.getAction())) {
                       isRunning = false;
-                      try { stopForeground(true); } catch (Exception ignored) {}
+                      try {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                              stopForeground(STOP_FOREGROUND_REMOVE);
+                          } else {
+                              stopForeground(true);
+                          }
+                      } catch (Exception ignored) {}
                       stopSelf();
                       return START_NOT_STICKY;
                   }
@@ -232,7 +238,13 @@ jobs:
               public int onStartCommand(Intent intent, int flags, int startId) {
                   if (intent != null && "STOP".equals(intent.getAction())) {
                       isRunning = false;
-                      try { stopForeground(true); } catch (Exception ignored) {}
+                      try {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                              stopForeground(STOP_FOREGROUND_REMOVE);
+                          } else {
+                              stopForeground(true);
+                          }
+                      } catch (Exception ignored) {}
                       stopSelf();
                       return START_NOT_STICKY;
                   }
@@ -255,7 +267,7 @@ jobs:
                       isRunning = false;
                       stopSelf();
                   }
-                  return START_NOT_STICKY;
+                  return START_STICKY;
               }
 
               private void createNotificationChannel() {
@@ -491,7 +503,6 @@ jobs:
           import android.app.Activity;
           import android.content.Context;
           import android.content.Intent;
-          import android.content.pm.PackageManager;
           import android.media.AudioAttributes;
           import android.media.AudioFormat;
           import android.media.AudioPlaybackCaptureConfiguration;
@@ -499,6 +510,8 @@ jobs:
           import android.media.projection.MediaProjection;
           import android.media.projection.MediaProjectionManager;
           import android.os.Build;
+          import android.os.Handler;
+          import android.os.Looper;
           import android.util.Base64;
 
           import androidx.activity.result.ActivityResult;
@@ -527,6 +540,7 @@ jobs:
 
               private MediaProjectionManager projectionManager;
               private MediaProjection mediaProjection;
+              private MediaProjection.Callback projectionCallback;
               private AudioRecord audioRecord;
               private Thread captureThread;
               private volatile boolean isCapturing = false;
@@ -588,6 +602,14 @@ jobs:
                           throw new IllegalStateException("MediaProjection null");
                       }
 
+                      projectionCallback = new MediaProjection.Callback() {
+                          @Override
+                          public void onStop() {
+                              stopInternal("projection_stopped");
+                          }
+                      };
+                      mediaProjection.registerCallback(projectionCallback, new Handler(Looper.getMainLooper()));
+
                       AudioPlaybackCaptureConfiguration config =
                           new AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
                               .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
@@ -629,6 +651,9 @@ jobs:
                                   payload.put("sampleRate", SAMPLE_RATE);
                                   payload.put("channels", 2);
                                   notifyListeners("pcmChunk", payload);
+                              } else if (read < 0) {
+                                  stopInternal("read_error_" + read);
+                                  break;
                               }
                           }
                       }, "BintoroLoopbackThread");
@@ -672,8 +697,9 @@ jobs:
               }
 
               private void stopInternal(String reason) {
+                  if (!isCapturing && mediaProjection == null && audioRecord == null) return;
                   isCapturing = false;
-                  if (captureThread != null) {
+                  if (captureThread != null && Thread.currentThread() != captureThread) {
                       try { captureThread.join(300); } catch (InterruptedException ignored) {}
                       captureThread = null;
                   }
@@ -683,6 +709,10 @@ jobs:
                       audioRecord = null;
                   }
                   if (mediaProjection != null) {
+                      if (projectionCallback != null) {
+                          try { mediaProjection.unregisterCallback(projectionCallback); } catch (Throwable ignored) {}
+                          projectionCallback = null;
+                      }
                       try { mediaProjection.stop(); } catch (Throwable ignored) {}
                       mediaProjection = null;
                   }
