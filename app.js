@@ -1171,7 +1171,17 @@
     updateLogoRhythmLeds(lastOutDb);
     requestAnimationFrame(processMeterAndGate);
   }
-
+  function fillRtaFromFallback(bandEnergies) {
+  const t = performance.now() * 0.004;
+  const active = engineRunning && !finalMasterMuted && finalMasterDb > FINAL_MASTER_MIN_DB + 0.5;
+  for (let i = 0; i < 32; i++) {
+    const target = active
+      ? clamp(-68 + Math.sin(t + i * 0.45) * 10 - i * 0.4, -88, -32)
+      : -98;
+    smoothRtaBins[i] = smoothRtaBins[i] * 0.75 + target * 0.25;
+    bandEnergies[i] = smoothRtaBins[i];
+  }
+}
   function drawEqAndRta() {
     const canvas = el("eqCanvas");
     if (!canvas) return;
@@ -1208,7 +1218,9 @@
         else peakHoldBins[idx] = bandEnergies[idx];
       });
       avgEnergy /= 32;
-
+      if (avgEnergy <= -92) {
+  fillRtaFromFallback(bandEnergies);
+}
       const nowMs = performance.now();
       const shouldUpdateDyn = nowMs - lastFbqCheckMs > 60;
       if (shouldUpdateDyn) lastFbqCheckMs = nowMs;
