@@ -602,13 +602,11 @@ body {
   }
 }
 
-/* Sembunyikan seluruh UI routing input & output */
+/* Sembunyikan kontrol routing manual (tetap biarkan #androidLoopbackBtn & #routingStatus aktif jika dipakai UI) */
 #inputSelect,
 #outputSelect,
 #captureTabBtn,
 #refreshDevicesBtn,
-#androidLoopbackBtn,
-#routingStatus,
 .routing-bay,
 .io-routing-panel,
 .routing-hidden-compat,
@@ -722,7 +720,6 @@ select[id*="audio-out" i] {
   z-index: 1;
 }
 
-#eq32Grid input[type="range"].hw-fader,
 input[type="range"].hw-fader {
   -webkit-appearance: none;
   appearance: none;
@@ -737,7 +734,6 @@ input[type="range"].hw-fader {
   margin: 0;
 }
 
-#eq32Grid input[type="range"].hw-fader::-webkit-slider-thumb,
 input[type="range"].hw-fader::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
@@ -750,7 +746,6 @@ input[type="range"].hw-fader::-webkit-slider-thumb {
   box-shadow: 0 3px 6px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.3);
 }
 
-.fader-strip.fbq-hot #eq32Grid input[type="range"].hw-fader::-webkit-slider-thumb,
 .fader-strip.fbq-hot input[type="range"].hw-fader::-webkit-slider-thumb {
   background: radial-gradient(circle at 50% 50%, #ff9aa4 0%, #ff1e32 45%, #8f000d 75%, transparent 80%),
     linear-gradient(90deg, #2b1418 0%, #522229 50%, #2b1418 100%);
@@ -831,4 +826,3 @@ input[type="range"].hw-fader::-webkit-slider-thumb {
 .fader-strip.selected .rotary-knob.mini {
   border-color: #ff9d00;
 }
-```[cite: 5]
