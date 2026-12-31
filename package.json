@@ -1,8 +1,12 @@
 {
-  "name": "bintoro-audio-router",
-  "version": "1.0.0",
+  "name": "bintoro-audio",
+  "version": "2.0.0",
+  "description": "BINTORO AUDIO - Parametric Equalizer & Mobile Audio Device Routing",
+  "main": "app.js",
   "scripts": {
-    "build": "echo 'Static web ready'"
+    "prepare:www": "node -e \"const fs=require('fs'),path=require('path');fs.rmSync('www',{recursive:true,force:true});fs.mkdirSync('www',{recursive:true});for(const f of ['index.html','app.js','main.js','styles.css','BINTORO AUDIO.jpg','logo bintoro.jpg']){if(fs.existsSync(f))fs.copyFileSync(f,path.join('www',f));}if(fs.existsSync('racks'))fs.cpSync('racks',path.join('www','racks'),{recursive:true});\"",
+    "build": "npm run prepare:www",
+    "cap:sync": "npm run build && cap sync android"
   },
   "dependencies": {
     "@capacitor/android": "^6.0.0",
