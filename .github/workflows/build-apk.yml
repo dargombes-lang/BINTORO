@@ -20,11 +20,11 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Install dependencies & add Android platform
+      - name: Install dependencies & sync Android platform
         run: |
           npm install
           npx cap add android || true
-          npx cap copy android
+          npx cap sync android
 
       - name: Ensure Audio Permissions
         run: |
