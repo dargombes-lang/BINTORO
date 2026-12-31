@@ -92,21 +92,15 @@ jobs:
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           data = manifest.read_text(encoding="utf-8")
 
-          perms = (
-              '    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n'
-              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n'
-              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n'
-              '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n'
-          )
-          for p in [
-              "MODIFY_AUDIO_SETTINGS",
-              "FOREGROUND_SERVICE",
-              "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
-              "POST_NOTIFICATIONS",
-          ]:
-              if p not in data:
-                  data = data.replace("<application", perms + "    <application", 1)
-                  break
+          perms_map = [
+              ("MODIFY_AUDIO_SETTINGS", '    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n'),
+              ("FOREGROUND_SERVICE", '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n'),
+              ("FOREGROUND_SERVICE_MEDIA_PLAYBACK", '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n'),
+              ("POST_NOTIFICATIONS", '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n'),
+          ]
+          missing_perms = "".join(tag for key, tag in perms_map if key not in data)
+          if missing_perms and "<application" in data:
+              data = data.replace("<application", missing_perms + "    <application", 1)
 
           service_tag = (
               '        <service\n'
@@ -116,7 +110,7 @@ jobs:
               '            android:foregroundServiceType="mediaPlayback" />\n'
               '    </application>'
           )
-          if "AudioEffectService" not in data:
+          if "AudioEffectService" not in data and "</application>" in data:
               data = data.replace("</application>", service_tag, 1)
 
           manifest.write_text(data, encoding="utf-8")
@@ -407,6 +401,7 @@ jobs:
       - name: Write MainActivity.java (Register AudioFX Plugin)
         run: |
           PKG_DIR="android/app/src/main/java/com/synowski/bintoro"
+          mkdir -p "$PKG_DIR"
           rm -f "$PKG_DIR/MainActivity.kt"
           cat << 'EOF' > "$PKG_DIR/MainActivity.java"
           package com.synowski.bintoro;
@@ -429,8 +424,12 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
+      - name: Rename Debug APK
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/bintoro.apk
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: bintoro-audio-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/debug/bintoro.apk
