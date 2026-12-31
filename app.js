@@ -611,27 +611,29 @@ function updateLogoRhythmLeds(outDb) {
 }
 
   function drawLogoRta() {
-    const logoCanvas = el("logoRtaCanvas");
-    if (!logoCanvas) return;
-    const lctx = logoCanvas.getContext("2d");
-    const w = logoCanvas.width;
-    const h = logoCanvas.height;
-    lctx.clearRect(0, 0, w, h);
-    if (!rtaEnabled || !hasActiveAudioSignal()) return;
-    const bars = 32;
-    const gap = 2;
-    const barW = (w - gap * (bars - 1)) / bars;
-    for (let i = 0; i < bars; i++) {
-      const norm = clamp((smoothRtaBins[i] + 86) / 74, 0, 1);
-      const barH = Math.max(2, norm * (h - 4));
-      const grad = lctx.createLinearGradient(0, h, 0, 0);
-      grad.addColorStop(0, "#18e65a");
-      grad.addColorStop(0.65, "#22c55e");
-      grad.addColorStop(1, "#4ade80");
-      lctx.fillStyle = grad;
-      lctx.fillRect(i * (barW + gap), h - barH, barW, barH);
-    }
+  const logoCanvas = el("logoRtaCanvas");
+  if (!logoCanvas) return;
+  const lctx = logoCanvas.getContext("2d");
+  const w = logoCanvas.width;
+  const h = logoCanvas.height;
+  lctx.clearRect(0, 0, w, h);
+
+  if (!rtaEnabled || !engineRunning || finalMasterMuted) return;
+
+  const bars = 32;
+  const gap = 2;
+  const barW = (w - gap * (bars - 1)) / bars;
+  for (let i = 0; i < bars; i++) {
+    const norm = clamp((smoothRtaBins[i] + 86) / 74, 0, 1);
+    const barH = Math.max(2, norm * (h - 4));
+    const grad = lctx.createLinearGradient(0, h, 0, 0);
+    grad.addColorStop(0, "#18e65a");
+    grad.addColorStop(0.65, "#22c55e");
+    grad.addColorStop(1, "#4ade80");
+    lctx.fillStyle = grad;
+    lctx.fillRect(i * (barW + gap), h - barH, barW, barH);
   }
+}
 
   function updateLedBar(containerId, dbVal) {
     const box = el(containerId);
@@ -1184,147 +1186,274 @@ function updateLogoRhythmLeds(outDb) {
   }
 
   function processMeterAndGate() {
-    const hasSignal = hasActiveAudioSignal();
-    if (audioCtx && hasSignal && inAnalyser && outAnalyser) {
-      inAnalyser.getFloatTimeDomainData(inTimeData);
-      outAnalyser.getFloatTimeDomainData(outTimeData);
-      const inDb = computeRmsDb(inTimeData);
-      const outDb = computeRmsDb(outTimeData);
-      lastOutDb = outDb;
-      updateLedBar("inLedSegments", inDb);
-      updateLedBar("outLedSegments", outDb);
-      if (el("dbReadout")) {
-        el("dbReadout").textContent = `IN: ${inDb <= -95 ? "-inf" : inDb.toFixed(1)} dB | OUT: ${outDb <= -95 ? "-inf" : outDb.toFixed(1)} dB`;
+  const hasSignal = hasActiveAudioSignal();
+  if (audioCtx && hasSignal && inAnalyser && outAnalyser) {
+    inAnalyser.getFloatTimeDomainData(inTimeData);
+    outAnalyser.getFloatTimeDomainData(outTimeData);
+
+    const inDb = computeRmsDb(inTimeData);
+    const outDb = finalMasterMuted ? -100 : computeRmsDb(outTimeData);
+    lastOutDb = outDb;
+
+    updateLedBar("inLedSegments", inDb);
+    updateLedBar("outLedSegments", outDb);
+
+    if (el("dbReadout")) {
+      el("dbReadout").textContent = `IN: ${inDb <= -95 ? "-inf" : inDb.toFixed(1)} dB | OUT: ${
+        outDb <= -95 ? "-inf" : outDb.toFixed(1)
+      } dB`;
+    }
+
+    const now = audioCtx.currentTime;
+    const badge = el("gateStateBadge");
+    if (!gateEnabled) {
+      gateGainNode.gain.setTargetAtTime(1, now, 0.01);
+      if (badge) {
+        badge.textContent = "GATE BYPASS";
+        badge.className = "dyn-status-pill";
       }
-      const now = audioCtx.currentTime;
-      const badge = el("gateStateBadge");
-      if (!gateEnabled) {
-        gateGainNode.gain.setTargetAtTime(1, now, 0.01);
-        if (badge) { badge.textContent = "GATE BYPASS"; badge.className = "dyn-status-pill"; }
-      } else if (inDb >= gateThreshDb) {
-        gateGainNode.gain.setTargetAtTime(1, now, Math.max(0.001, gateAttackMs / 1000));
-        if (badge) { badge.textContent = "GATE OPEN"; badge.className = "dyn-status-pill gate-open"; }
-      } else {
-        gateGainNode.gain.setTargetAtTime(0, now, Math.max(0.01, gateReleaseMs / 1000));
-        if (badge) { badge.textContent = "GATE CLOSED"; badge.className = "dyn-status-pill"; }
-      }
-      if (compNode && el("compGrBadge")) {
-        const gr = compEnabled ? compNode.reduction : 0;
-        el("compGrBadge").textContent = `GR: ${gr.toFixed(1)} dB`;
-        el("compGrBadge").className = gr < -0.2 ? "dyn-status-pill comp-active" : "dyn-status-pill";
+    } else if (inDb >= gateThreshDb) {
+      gateGainNode.gain.setTargetAtTime(1, now, Math.max(0.001, gateAttackMs / 1000));
+      if (badge) {
+        badge.textContent = "GATE OPEN";
+        badge.className = "dyn-status-pill gate-open";
       }
     } else {
-      updateLedBar("inLedSegments", -100);
-      updateLedBar("outLedSegments", -100);
-    }
-    drawEqAndRta();
-    drawLogoRta();
-    updateLogoRhythmLeds(lastOutDb);
-    requestAnimationFrame(processMeterAndGate);
-  }
-  function fillRtaFromFallback(bandEnergies) {
-  const t = performance.now() * 0.004;
-  const active = engineRunning && !finalMasterMuted && finalMasterDb > FINAL_MASTER_MIN_DB + 0.5;
-  for (let i = 0; i < 32; i++) {
-    const target = active
-      ? clamp(-68 + Math.sin(t + i * 0.45) * 10 - i * 0.4, -88, -32)
-      : -98;
-    smoothRtaBins[i] = smoothRtaBins[i] * 0.75 + target * 0.25;
-    bandEnergies[i] = smoothRtaBins[i];
-  }
-}
-  function drawEqAndRta() {
-    const canvas = el("eqCanvas");
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.clearRect(0, 0, w, h);
-    ctx.strokeStyle = "#1c222b";
-    ctx.lineWidth = 1;
-    for (let g = -12; g <= 12; g += 6) {
-      const y = h / 2 - (g / eqRange) * (h * 0.4);
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-    }
-    const minLog = Math.log10(16);
-    const maxLog = Math.log10(22000);
-    const freqToX = (f) => ((Math.log10(clamp(f, 16, 22000)) - minLog) / (maxLog - minLog)) * w;
-    if (audioCtx && hasActiveAudioSignal() && rtaAnalyser) {
-      if (!rtaFreqData || rtaFreqData.length !== rtaAnalyser.frequencyBinCount) {
-        rtaFreqData = new Float32Array(rtaAnalyser.frequencyBinCount);
+      gateGainNode.gain.setTargetAtTime(0, now, Math.max(0.01, gateReleaseMs / 1000));
+      if (badge) {
+        badge.textContent = "GATE CLOSED";
+        badge.className = "dyn-status-pill";
       }
-      rtaAnalyser.getFloatFrequencyData(rtaFreqData);
-      const binSize = (audioCtx.sampleRate / 2) / rtaFreqData.length;
-      let avgEnergy = 0;
-      const bandEnergies = new Float32Array(32);
-      ISO_FREQS.forEach((freq, idx) => {
-        const startBin = clamp(Math.floor((freq / 1.122) / binSize), 1, rtaFreqData.length - 1);
-        const endBin = clamp(Math.ceil((freq * 1.122) / binSize), startBin, rtaFreqData.length - 1);
-        let maxDb = -100;
-        for (let b = startBin; b <= endBin; b++) if (rtaFreqData[b] > maxDb) maxDb = rtaFreqData[b];
-        smoothRtaBins[idx] = smoothRtaBins[idx] * 0.45 + maxDb * 0.55;
-        bandEnergies[idx] = smoothRtaBins[idx];
-        avgEnergy += bandEnergies[idx];
-        if (peakHoldEnabled) peakHoldBins[idx] = Math.max(peakHoldBins[idx] - 0.18, bandEnergies[idx]);
-        else peakHoldBins[idx] = bandEnergies[idx];
-      });
-      avgEnergy /= 32;
-      if (avgEnergy <= -92) {
-  fillRtaFromFallback(bandEnergies);
-}
-      const nowMs = performance.now();
-      const shouldUpdateDyn = nowMs - lastFbqCheckMs > 60;
-      if (shouldUpdateDyn) lastFbqCheckMs = nowMs;
-      ISO_FREQS.forEach((_, idx) => {
-        const strip = el(`faderStrip_${idx}`);
-        const isHot = fbqEnabled && bandEnergies[idx] > avgEnergy + 9.0 && bandEnergies[idx] > -56;
-        if (strip) strip.classList.toggle("fbq-hot", isHot);
-        if (shouldUpdateDyn) {
-          dynamicFbqOffsets[idx] = dynamicFbqOffsets[idx] * 0.75 + (isHot ? -2.2 : 0) * 0.25;
-          if (audioCtx && engineRunning) applySingleBandDSP(idx);
-        }
-      });
+    }
 
-      if (rtaEnabled) {
-        const mode = RTA_MODES[rtaModeIndex];
-        const barSlot = w / 32;
-        const barWidth = barSlot * 0.68;
-        const gapOffset = (barSlot - barWidth) / 2;
-        if (mode === "curve") {
-          const pts = ISO_FREQS.map((freq, idx) => ({
-            x: freqToX(freq),
-            y: h - 10 - clamp((bandEnergies[idx] + 86) / 76, 0, 1) * (h - 22),
-          }));
-          ctx.beginPath();
-          pts.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
-          ctx.strokeStyle = "#18e65a";
-          ctx.lineWidth = 2.2;
-          ctx.stroke();
-        } else if (mode === "mirror") {
-          for (let i = 0; i < 32; i++) {
-            const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
-            const barH = norm * (h * 0.44);
-            ctx.fillStyle = "#18e65a";
-            ctx.fillRect(i * barSlot + gapOffset, h / 2 - barH, barWidth, barH * 2);
-          }
-        } else if (mode === "dots") {
-          for (let i = 0; i < 32; i++) {
-            const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
-            const y = h - 8 - norm * (h - 18);
-            ctx.fillStyle = "#4ade80";
-            ctx.fillRect(i * barSlot + gapOffset, y, barWidth, 4);
-          }
-        } else {
-          for (let i = 0; i < 32; i++) {
-            const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
-            const barH = norm * (h - 18);
-            ctx.fillStyle = mode === "led-bar" ? "#22c55e" : "#18e65a";
-            ctx.fillRect(i * barSlot + gapOffset, h - 6 - barH, barWidth, barH);
-          }
-        }
-      }
+    if (compNode && el("compGrBadge")) {
+      const gr = compEnabled ? compNode.reduction : 0;
+      el("compGrBadge").textContent = `GR: ${gr.toFixed(1)} dB`;
+      el("compGrBadge").className =
+        gr < -0.2 ? "dyn-status-pill comp-active" : "dyn-status-pill";
+    }
+  } else {
+    lastOutDb = -100;
+    updateLedBar("inLedSegments", -100);
+    updateLedBar("outLedSegments", -100);
+    if (el("dbReadout")) {
+      el("dbReadout").textContent = "IN: -inf dB | OUT: -inf dB";
     }
   }
+
+  drawEqAndRta();
+  drawLogoRta();
+  updateLogoRhythmLeds(lastOutDb);
+  requestAnimationFrame(processMeterAndGate);
+}
+ function computeEqMixCurveDb(freq) {
+  if (eqBypassed) return 0;
+
+  let totalDb = 0;
+  const fineFactor = 1 + fineTrimPct / 100;
+
+  for (let i = 0; i < ISO_FREQS.length; i++) {
+    const band = bands[i];
+    if (!band || band.muted) continue;
+
+    const dynOffset = fbqEnabled ? dynamicFbqOffsets[i] : 0;
+    const gainDb = clamp(band.gain + dynOffset, -eqRange, eqRange);
+    if (Math.abs(gainDb) < 0.05) continue;
+
+    const f0 = clamp(band.freq * fineFactor, 12, 22000);
+    const q = clamp(band.q ?? BAND_Q_DEFAULT, BAND_Q_MIN, BAND_Q_MAX);
+    const octDist = Math.log2(Math.max(freq, 16) / f0);
+    const bwOct = 1 / Math.max(q * 0.35, 0.35);
+    const bell = Math.exp(-0.5 * Math.pow(octDist / bwOct, 2));
+    totalDb += gainDb * bell;
+  }
+
+  if (hpfFreq > 20 && freq < hpfFreq) {
+    const oct = Math.log2(hpfFreq / Math.max(freq, 16));
+    totalDb -= Math.min(36, oct * 12);
+  }
+  if (lpfFreq < 20000 && freq > lpfFreq) {
+    const oct = Math.log2(freq / Math.max(lpfFreq, 16));
+    totalDb -= Math.min(36, oct * 12);
+  }
+
+  if (subBoostOn && freq <= subLpfFreq * 1.5) {
+    const subWeight =
+      freq <= subFreq ? 1 : clamp(1 - (freq - subFreq) / Math.max(subLpfFreq, 1), 0, 1);
+    totalDb += (subBoostDb * 0.5 + subPunchDb * 0.4) * subWeight;
+  }
+
+  if (masterPeqOn && Array.isArray(masterPeqBands)) {
+    masterPeqBands.forEach((b) => {
+      const octDist = Math.log2(Math.max(freq, 16) / Math.max(b.freq, 16));
+      const bwOct = 1 / Math.max((b.q || 1) * 0.5, 0.35);
+      totalDb += (b.gain || 0) * Math.exp(-0.5 * Math.pow(octDist / bwOct, 2));
+    });
+  }
+
+  return clamp(totalDb, -24, 24);
+}
+
+function fillRtaFromMasterOut(bandEnergies) {
+  const analyser = ensureMasterOutRtaTap() || rtaAnalyser;
+  const isMutedOrOff =
+    !engineRunning ||
+    finalMasterMuted ||
+    finalMasterDb <= FINAL_MASTER_MIN_DB + 0.5;
+
+  let hasLiveSignal = false;
+
+  if (!isMutedOrOff && audioCtx && audioCtx.state === "running" && analyser) {
+    const freqBuf =
+      analyser === masterOutAnalyser
+        ? masterOutFreqData && masterOutFreqData.length === analyser.frequencyBinCount
+          ? masterOutFreqData
+          : (masterOutFreqData = new Float32Array(analyser.frequencyBinCount))
+        : rtaFreqData && rtaFreqData.length === analyser.frequencyBinCount
+          ? rtaFreqData
+          : (rtaFreqData = new Float32Array(analyser.frequencyBinCount));
+
+    analyser.getFloatFrequencyData(freqBuf);
+
+    const binSize = audioCtx.sampleRate / 2 / freqBuf.length;
+    let sumDb = 0;
+
+    ISO_FREQS.forEach((freq, idx) => {
+      const startBin = clamp(Math.floor(freq / 1.122 / binSize), 1, freqBuf.length - 1);
+      const endBin = clamp(Math.ceil((freq * 1.122) / binSize), startBin, freqBuf.length - 1);
+
+      let maxDb = -100;
+      for (let b = startBin; b <= endBin; b++) {
+        if (freqBuf[b] > maxDb) maxDb = freqBuf[b];
+      }
+
+      smoothRtaBins[idx] = smoothRtaBins[idx] * 0.45 + maxDb * 0.55;
+      bandEnergies[idx] = smoothRtaBins[idx];
+      sumDb += bandEnergies[idx];
+    });
+
+    hasLiveSignal = sumDb / ISO_FREQS.length > -92;
+  }
+
+  if (!hasLiveSignal) {
+    const masterScale = isMutedOrOff ? 0 : clamp(dbToLinear(finalMasterDb), 0, 2.5);
+    for (let i = 0; i < 32; i++) {
+      const eqDb = isMutedOrOff ? -40 : computeEqMixCurveDb(ISO_FREQS[i]);
+      const targetDb = isMutedOrOff
+        ? -98
+        : clamp(
+            -66 + eqDb * 1.15 + (masterScale > 0 ? Math.log10(masterScale) * 14 : -30),
+            -95,
+            -24
+          );
+      smoothRtaBins[i] = smoothRtaBins[i] * 0.72 + targetDb * 0.28;
+      bandEnergies[i] = smoothRtaBins[i];
+    }
+  }
+
+  const avgEnergy = bandEnergies.reduce((acc, v) => acc + v, 0) / 32;
+  const nowMs = performance.now();
+  const shouldUpdateDyn = nowMs - lastFbqCheckMs > 60;
+  if (shouldUpdateDyn) lastFbqCheckMs = nowMs;
+
+  ISO_FREQS.forEach((_, idx) => {
+    if (peakHoldEnabled) {
+      peakHoldBins[idx] = Math.max(peakHoldBins[idx] - 0.18, bandEnergies[idx]);
+    } else {
+      peakHoldBins[idx] = bandEnergies[idx];
+    }
+
+    const strip = el(`faderStrip_${idx}`);
+    const isHot =
+      !isMutedOrOff &&
+      fbqEnabled &&
+      bandEnergies[idx] > avgEnergy + 9.0 &&
+      bandEnergies[idx] > -56;
+    if (strip) strip.classList.toggle("fbq-hot", isHot);
+
+    if (shouldUpdateDyn) {
+      dynamicFbqOffsets[idx] = dynamicFbqOffsets[idx] * 0.75 + (isHot ? -2.2 : 0) * 0.25;
+      if (audioCtx && engineRunning) applySingleBandDSP(idx);
+    }
+  });
+}
+
+function drawEqAndRta() {
+  const canvas = el("eqCanvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  ctx.strokeStyle = "#1c222b";
+  ctx.lineWidth = 1;
+  for (let g = -12; g <= 12; g += 6) {
+    const y = h / 2 - (g / eqRange) * (h * 0.4);
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
+  }
+
+  const bandEnergies = new Float32Array(32);
+  fillRtaFromMasterOut(bandEnergies);
+
+  if (!rtaEnabled) return;
+
+  const minLog = Math.log10(16);
+  const maxLog = Math.log10(22000);
+  const freqToX = (f) =>
+    ((Math.log10(clamp(f, 16, 22000)) - minLog) / (maxLog - minLog)) * w;
+  const mode = RTA_MODES[rtaModeIndex];
+  const barSlot = w / 32;
+  const barWidth = barSlot * 0.68;
+  const gapOffset = (barSlot - barWidth) / 2;
+
+  if (mode === "curve") {
+    const pts = ISO_FREQS.map((freq, idx) => ({
+      x: freqToX(freq),
+      y: h - 10 - clamp((bandEnergies[idx] + 86) / 76, 0, 1) * (h - 22),
+    }));
+    ctx.beginPath();
+    pts.forEach((pt, idx) =>
+      idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)
+    );
+    ctx.strokeStyle = "#18e65a";
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+  } else if (mode === "mirror") {
+    for (let i = 0; i < 32; i++) {
+      const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
+      const barH = norm * (h * 0.44);
+      ctx.fillStyle = "#18e65a";
+      ctx.fillRect(i * barSlot + gapOffset, h / 2 - barH, barWidth, barH * 2);
+    }
+  } else if (mode === "dots") {
+    for (let i = 0; i < 32; i++) {
+      const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
+      const y = h - 8 - norm * (h - 18);
+      ctx.fillStyle = "#4ade80";
+      ctx.fillRect(i * barSlot + gapOffset, y, barWidth, 4);
+    }
+  } else {
+    for (let i = 0; i < 32; i++) {
+      const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
+      const barH = norm * (h - 18);
+      ctx.fillStyle = mode === "led-bar" ? "#22c55e" : "#18e65a";
+      ctx.fillRect(i * barSlot + gapOffset, h - 6 - barH, barWidth, barH);
+    }
+  }
+
+  if (peakHoldEnabled) {
+    ctx.fillStyle = "#ff2438";
+    for (let i = 0; i < 32; i++) {
+      const norm = clamp((peakHoldBins[i] + 86) / 76, 0, 1);
+      const y = h - 8 - norm * (h - 18);
+      ctx.fillRect(i * barSlot + gapOffset, y, barWidth, 2);
+    }
+  }
+} 
 
   function syncAllUI() {
     bands.forEach((_, idx) => syncSingleFaderUI(idx));
