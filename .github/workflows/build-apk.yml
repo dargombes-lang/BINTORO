@@ -28,37 +28,263 @@ jobs:
           npx cap add android || true
           npx cap sync android
 
-      - name: Ensure Audio Permissions in AndroidManifest.xml
+      - name: Update AndroidManifest.xml (Mic + Internal Audio Service)
         run: |
           python3 -c '
           path = "android/app/src/main/AndroidManifest.xml"
           with open(path, "r") as f:
               data = f.read()
+
           perms = """    <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
           """
-          if "RECORD_AUDIO" not in data:
+          if "FOREGROUND_SERVICE_MEDIA_PROJECTION" not in data:
               data = data.replace("<application", perms + "    <application", 1)
+
+          service_tag = """        <service
+                      android:name=".AudioCaptureService"
+                      android:enabled="true"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaProjection" />
+              </application>"""
+          if "AudioCaptureService" not in data:
+              data = data.replace("</application>", service_tag, 1)
+
           with open(path, "w") as f:
               f.write(data)
           '
 
-      - name: Write MainActivity.java (Native Audio Routing + Mic Permission)
+      - name: Write AudioCaptureService.java (Mix Mic + Internal Audio)
+        run: |
+          mkdir -p android/app/src/main/java/com/synowski/bintoro
+          cat << 'EOF' > android/app/src/main/java/com/synowski/bintoro/AudioCaptureService.java
+          package com.synowski.bintoro;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.Service;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.media.AudioAttributes;
+          import android.media.AudioFormat;
+          import android.media.AudioPlaybackCaptureConfiguration;
+          import android.media.AudioRecord;
+          import android.media.AudioTrack;
+          import android.media.MediaRecorder;
+          import android.media.projection.MediaProjection;
+          import android.media.projection.MediaProjectionManager;
+          import android.os.Build;
+          import android.os.IBinder;
+          import androidx.annotation.Nullable;
+          import androidx.core.app.NotificationCompat;
+
+          public class AudioCaptureService extends Service {
+              public static volatile boolean isRunning = false;
+              public static volatile float masterGain = 1.0f;
+              public static MeterListener meterListener = null;
+
+              private MediaProjection mediaProjection;
+              private AudioRecord internalRecord;
+              private AudioRecord micRecord;
+              private AudioTrack audioTrack;
+
+              public interface MeterListener {
+                  void onLevel(float level);
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  if (intent == null) return START_NOT_STICKY;
+
+                  if ("STOP".equals(intent.getAction())) {
+                      stopRouting();
+                      stopForeground(true);
+                      stopSelf();
+                      return START_NOT_STICKY;
+                  }
+
+                  int resultCode = intent.getIntExtra("RESULT_CODE", -1);
+                  Intent data = intent.getParcelableExtra("DATA");
+
+                  createNotificationChannel();
+                  Notification notification = new NotificationCompat.Builder(this, "bintoro_audio_ch")
+                          .setContentTitle("BINTORO Audio Aktif")
+                          .setContentText("Menangkap Mic & Suara Internal HP")
+                          .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                          .build();
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                      startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+                  } else {
+                      startForeground(1, notification);
+                  }
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && data != null) {
+                      MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+                      mediaProjection = mpm.getMediaProjection(resultCode, data);
+                      startRouting();
+                  }
+
+                  return START_STICKY;
+              }
+
+              private void startRouting() {
+                  if (isRunning) return;
+
+                  int sampleRate = 48000;
+                  int channelIn = AudioFormat.CHANNEL_IN_MONO;
+                  int channelOut = AudioFormat.CHANNEL_OUT_MONO;
+                  int encoding = AudioFormat.ENCODING_PCM_16BIT;
+
+                  int minBufIn = AudioRecord.getMinBufferSize(sampleRate, channelIn, encoding);
+                  int minBufOut = AudioTrack.getMinBufferSize(sampleRate, channelOut, encoding);
+                  int bufferSize = Math.max(minBufIn, minBufOut);
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaProjection != null) {
+                      AudioPlaybackCaptureConfiguration config = new AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
+                              .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                              .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                              .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                              .build();
+
+                      internalRecord = new AudioRecord.Builder()
+                              .setAudioFormat(new AudioFormat.Builder()
+                                      .setEncoding(encoding)
+                                      .setSampleRate(sampleRate)
+                                      .setChannelMask(channelIn)
+                                      .build())
+                              .setAudioPlaybackCaptureConfig(config)
+                              .setBufferSizeInBytes(bufferSize)
+                              .build();
+                  }
+
+                  micRecord = new AudioRecord(
+                          MediaRecorder.AudioSource.MIC,
+                          sampleRate,
+                          channelIn,
+                          encoding,
+                          bufferSize
+                  );
+
+                  audioTrack = new AudioTrack.Builder()
+                          .setAudioAttributes(new AudioAttributes.Builder()
+                                  .setUsage(AudioAttributes.USAGE_MEDIA)
+                                  .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                  .build())
+                          .setAudioFormat(new AudioFormat.Builder()
+                                  .setEncoding(encoding)
+                                  .setSampleRate(sampleRate)
+                                  .setChannelMask(channelOut)
+                                  .build())
+                          .setBufferSizeInBytes(bufferSize)
+                          .setTransferMode(AudioTrack.MODE_STREAM)
+                          .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                          .build();
+
+                  if (internalRecord != null) internalRecord.startRecording();
+                  micRecord.startRecording();
+                  audioTrack.play();
+                  isRunning = true;
+
+                  new Thread(() -> {
+                      short[] internalBuf = new short[bufferSize / 2];
+                      short[] micBuf = new short[bufferSize / 2];
+                      short[] mixBuf = new short[bufferSize / 2];
+                      int meterCounter = 0;
+
+                      while (isRunning) {
+                          int readInt = (internalRecord != null) ? internalRecord.read(internalBuf, 0, internalBuf.length) : 0;
+                          int readMic = micRecord.read(micBuf, 0, micBuf.length);
+                          int read = Math.max(readInt, readMic);
+
+                          if (read > 0) {
+                              int peak = 0;
+                              for (int i = 0; i < read; i++) {
+                                  int sInt = (i < readInt) ? internalBuf[i] : 0;
+                                  int sMic = (i < readMic) ? micBuf[i] : 0;
+                                  int mixed = Math.round((sInt + sMic) * masterGain);
+                                  if (mixed > Short.MAX_VALUE) mixed = Short.MAX_VALUE;
+                                  if (mixed < Short.MIN_VALUE) mixed = Short.MIN_VALUE;
+                                  mixBuf[i] = (short) mixed;
+                                  int absVal = Math.abs(mixed);
+                                  if (absVal > peak) peak = absVal;
+                              }
+                              audioTrack.write(mixBuf, 0, read);
+
+                              meterCounter++;
+                              if (meterCounter >= 3 && meterListener != null) {
+                                  meterListener.onLevel(peak / 32767.0f);
+                                  meterCounter = 0;
+                              }
+                          }
+                      }
+                  }).start();
+              }
+
+              private void stopRouting() {
+                  isRunning = false;
+                  if (internalRecord != null) {
+                      internalRecord.stop();
+                      internalRecord.release();
+                      internalRecord = null;
+                  }
+                  if (micRecord != null) {
+                      micRecord.stop();
+                      micRecord.release();
+                      micRecord = null;
+                  }
+                  if (audioTrack != null) {
+                      audioTrack.stop();
+                      audioTrack.release();
+                      audioTrack = null;
+                  }
+                  if (mediaProjection != null) {
+                      mediaProjection.stop();
+                      mediaProjection = null;
+                  }
+              }
+
+              private void createNotificationChannel() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationChannel ch = new NotificationChannel(
+                              "bintoro_audio_ch", "BINTORO Audio Capture", NotificationManager.IMPORTANCE_LOW);
+                      NotificationManager nm = getSystemService(NotificationManager.class);
+                      if (nm != null) nm.createNotificationChannel(ch);
+                  }
+              }
+
+              @Override
+              public void onDestroy() {
+                  stopRouting();
+                  super.onDestroy();
+              }
+
+              @Nullable
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+          }
+          EOF
+
+      - name: Write MainActivity.java (Permission + MediaProjection Bridge)
         run: |
           rm -f android/app/src/main/java/com/synowski/bintoro/MainActivity.kt
-          mkdir -p android/app/src/main/java/com/synowski/bintoro
           cat << 'EOF' > android/app/src/main/java/com/synowski/bintoro/MainActivity.java
           package com.synowski.bintoro;
 
           import android.Manifest;
+          import android.app.Activity;
           import android.content.Context;
+          import android.content.Intent;
           import android.content.pm.PackageManager;
-          import android.media.AudioAttributes;
-          import android.media.AudioFormat;
           import android.media.AudioManager;
-          import android.media.AudioRecord;
-          import android.media.AudioTrack;
-          import android.media.MediaRecorder;
+          import android.media.projection.MediaProjectionManager;
+          import android.os.Build;
           import android.os.Bundle;
           import android.webkit.JavascriptInterface;
           import androidx.core.app.ActivityCompat;
@@ -66,15 +292,20 @@ jobs:
           import com.getcapacitor.BridgeActivity;
 
           public class MainActivity extends BridgeActivity {
-              private volatile boolean isRouting = false;
-              private volatile float gain = 1.0f;
-              private AudioRecord audioRecord = null;
-              private AudioTrack audioTrack = null;
+              private static final int REQ_MIC = 101;
+              private static final int REQ_CAPTURE = 102;
+              private float pendingGain = 1.0f;
+              private String pendingOutput = "speaker";
 
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
                   requestAudioPermission();
+
+                  AudioCaptureService.meterListener = level -> runOnUiThread(() ->
+                          bridge.getWebView().evaluateJavascript("window.updateMeter(" + level + ")", null)
+                  );
+
                   bridge.getWebView().addJavascriptInterface(new AudioBridge(), "AndroidAudio");
               }
 
@@ -82,120 +313,69 @@ jobs:
                   if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                           != PackageManager.PERMISSION_GRANTED) {
                       ActivityCompat.requestPermissions(this,
-                              new String[]{Manifest.permission.RECORD_AUDIO}, 101);
+                              new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  super.onActivityResult(requestCode, resultCode, data);
+                  if (requestCode == REQ_CAPTURE && resultCode == Activity.RESULT_OK && data != null) {
+                      AudioCaptureService.masterGain = pendingGain;
+                      setAudioOutput(pendingOutput);
+
+                      Intent serviceIntent = new Intent(this, AudioCaptureService.class);
+                      serviceIntent.putExtra("RESULT_CODE", resultCode);
+                      serviceIntent.putExtra("DATA", data);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          startForegroundService(serviceIntent);
+                      } else {
+                          startService(serviceIntent);
+                      }
+                  }
+              }
+
+              private void setAudioOutput(String mode) {
+                  AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                  if ("speaker".equals(mode)) {
+                      am.setMode(AudioManager.MODE_NORMAL);
+                      am.setSpeakerphoneOn(true);
+                  } else {
+                      am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                      am.setSpeakerphoneOn(false);
                   }
               }
 
               public class AudioBridge {
                   @JavascriptInterface
                   public void startAudio(String outputMode, float initialGain) {
-                      if (isRouting) return;
                       if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO)
                               != PackageManager.PERMISSION_GRANTED) {
                           requestAudioPermission();
                           return;
                       }
+                      pendingOutput = outputMode;
+                      pendingGain = initialGain;
 
-                      gain = initialGain;
-                      setOutput(outputMode);
-
-                      int sampleRate = 48000;
-                      int channelIn = AudioFormat.CHANNEL_IN_MONO;
-                      int channelOut = AudioFormat.CHANNEL_OUT_MONO;
-                      int encoding = AudioFormat.ENCODING_PCM_16BIT;
-
-                      int minInBuf = AudioRecord.getMinBufferSize(sampleRate, channelIn, encoding);
-                      int minOutBuf = AudioTrack.getMinBufferSize(sampleRate, channelOut, encoding);
-                      int bufferSize = Math.max(minInBuf, minOutBuf);
-
-                      audioRecord = new AudioRecord(
-                              MediaRecorder.AudioSource.MIC,
-                              sampleRate,
-                              channelIn,
-                              encoding,
-                              bufferSize
-                      );
-
-                      audioTrack = new AudioTrack.Builder()
-                              .setAudioAttributes(new AudioAttributes.Builder()
-                                      .setUsage(AudioAttributes.USAGE_MEDIA)
-                                      .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                      .build())
-                              .setAudioFormat(new AudioFormat.Builder()
-                                      .setEncoding(encoding)
-                                      .setSampleRate(sampleRate)
-                                      .setChannelMask(channelOut)
-                                      .build())
-                              .setBufferSizeInBytes(bufferSize)
-                              .setTransferMode(AudioTrack.MODE_STREAM)
-                              .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                              .build();
-
-                      audioRecord.startRecording();
-                      audioTrack.play();
-                      isRouting = true;
-
-                      new Thread(() -> {
-                          short[] buffer = new short[bufferSize / 2];
-                          int meterCounter = 0;
-
-                          while (isRouting) {
-                              int read = audioRecord.read(buffer, 0, buffer.length);
-                              if (read > 0) {
-                                  int peak = 0;
-                                  for (int i = 0; i < read; i++) {
-                                      int processed = Math.round(buffer[i] * gain);
-                                      if (processed > Short.MAX_VALUE) processed = Short.MAX_VALUE;
-                                      if (processed < Short.MIN_VALUE) processed = Short.MIN_VALUE;
-                                      buffer[i] = (short) processed;
-                                      int absVal = Math.abs(processed);
-                                      if (absVal > peak) peak = absVal;
-                                  }
-                                  audioTrack.write(buffer, 0, read);
-
-                                  meterCounter++;
-                                  if (meterCounter >= 3) {
-                                      float normLevel = peak / 32767.0f;
-                                      runOnUiThread(() ->
-                                              bridge.getWebView().evaluateJavascript(
-                                                      "window.updateMeter(" + normLevel + ")", null));
-                                      meterCounter = 0;
-                                  }
-                              }
-                          }
-                      }).start();
+                      MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+                      startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
                   }
 
                   @JavascriptInterface
                   public void stopAudio() {
-                      isRouting = false;
-                      if (audioRecord != null) {
-                          audioRecord.stop();
-                          audioRecord.release();
-                          audioRecord = null;
-                      }
-                      if (audioTrack != null) {
-                          audioTrack.stop();
-                          audioTrack.release();
-                          audioTrack = null;
-                      }
+                      Intent stopIntent = new Intent(MainActivity.this, AudioCaptureService.class);
+                      stopIntent.setAction("STOP");
+                      startService(stopIntent);
                   }
 
                   @JavascriptInterface
                   public void setGain(float newGain) {
-                      gain = newGain;
+                      AudioCaptureService.masterGain = newGain;
                   }
 
                   @JavascriptInterface
                   public void setOutput(String mode) {
-                      AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-                      if ("speaker".equals(mode)) {
-                          am.setMode(AudioManager.MODE_NORMAL);
-                          am.setSpeakerphoneOn(true);
-                      } else {
-                          am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                          am.setSpeakerphoneOn(false);
-                      }
+                      setAudioOutput(mode);
                   }
               }
           }
