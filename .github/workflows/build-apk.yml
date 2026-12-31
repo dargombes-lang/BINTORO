@@ -75,19 +75,14 @@ jobs:
               convert -size "${SZ}x${SZ}" xc:"#0c0d10" "$RES/$DIR/ic_launcher_background.png"
             done
 
-            python3 - << 'PY'
-            from pathlib import Path
-            res_dir = Path("android/app/src/main/res/mipmap-anydpi-v26")
-            res_dir.mkdir(parents=True, exist_ok=True)
-            xml = """<?xml version="1.0" encoding="utf-8"?>
-            <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-                <background android:drawable="@mipmap/ic_launcher_background"/>
-                <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
-            </adaptive-icon>
-            """
-            (res_dir / "ic_launcher.xml").write_text(xml, encoding="utf-8")
-            (res_dir / "ic_launcher_round.xml").write_text(xml, encoding="utf-8")
-            PY
+            printf '%s\n' \
+              '<?xml version="1.0" encoding="utf-8"?>' \
+              '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">' \
+              '    <background android:drawable="@mipmap/ic_launcher_background"/>' \
+              '    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>' \
+              '</adaptive-icon>' \
+              > "$RES/mipmap-anydpi-v26/ic_launcher.xml"
+            cp "$RES/mipmap-anydpi-v26/ic_launcher.xml" "$RES/mipmap-anydpi-v26/ic_launcher_round.xml"
           fi
 
       - name: Update AndroidManifest.xml (AudioEffect Permissions & Service)
