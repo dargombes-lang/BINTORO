@@ -1,0 +1,8 @@
+{
+  "appId": "com.synowski.bintoro",
+  "appName": "BINTORO Audio",
+  "webDir": ".",
+  "server": {
+    "androidScheme": "https"
+  }
+}
