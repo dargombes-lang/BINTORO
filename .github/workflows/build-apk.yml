@@ -32,7 +32,7 @@ jobs:
           npx cap add android || true
           npx cap sync android
 
-      - name: Update AndroidManifest.xml (Internal Audio Service)
+      - name: Update AndroidManifest.xml (Internal Audio Service & Permissions)
         run: |
           python3 -c '
           path = "android/app/src/main/AndroidManifest.xml"
@@ -43,6 +43,7 @@ jobs:
           <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
           <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
           <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+          <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
           """
           if "FOREGROUND_SERVICE_MEDIA_PROJECTION" not in data:
               data = data.replace("<application", perms + "    <application", 1)
@@ -60,7 +61,7 @@ jobs:
               f.write(data)
           '
 
-      - name: Write AudioCaptureService.java (Internal Audio Only - Anti Loopback)
+      - name: Write AudioCaptureService.java (DSP Loopback + Clean Bypass)
         run: |
           PKG_DIR="android/app/src/main/java/com/synowski/bintoro"
           mkdir -p "$PKG_DIR"
@@ -76,6 +77,7 @@ jobs:
           import android.content.pm.ServiceInfo;
           import android.media.AudioAttributes;
           import android.media.AudioFormat;
+          import android.media.AudioManager;
           import android.media.AudioPlaybackCaptureConfiguration;
           import android.media.AudioRecord;
           import android.media.AudioTrack;
@@ -107,6 +109,7 @@ jobs:
 
                   if ("STOP".equals(intent.getAction())) {
                       stopRouting();
+                      restoreBypassAudio();
                       stopForeground(true);
                       stopSelf();
                       return START_NOT_STICKY;
@@ -117,8 +120,8 @@ jobs:
 
                   createNotificationChannel();
                   Notification notification = new NotificationCompat.Builder(this, "bintoro_audio_ch")
-                          .setContentTitle("BINTORO Audio Aktif")
-                          .setContentText("Routing Suara Internal HP ke Output")
+                          .setContentTitle("BINTORO DSP Aktif")
+                          .setContentText("Mode DSP Loopback — Matikan untuk Bypass HP")
                           .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                           .build();
 
@@ -130,8 +133,10 @@ jobs:
 
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && data != null) {
                       MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-                      mediaProjection = mpm.getMediaProjection(resultCode, data);
-                      startRouting();
+                      if (mpm != null) {
+                          mediaProjection = mpm.getMediaProjection(resultCode, data);
+                          startRouting();
+                      }
                   }
 
                   return START_STICKY;
@@ -203,7 +208,9 @@ jobs:
                                   int absVal = Math.abs(processed);
                                   if (absVal > peak) peak = absVal;
                               }
-                              audioTrack.write(buffer, 0, read);
+                              if (audioTrack != null && isRunning) {
+                                  audioTrack.write(buffer, 0, read);
+                              }
                               meterCounter++;
                               if (meterCounter >= 3 && meterListener != null) {
                                   meterListener.onLevel(peak / 32767.0f);
@@ -216,17 +223,31 @@ jobs:
 
               private void stopRouting() {
                   isRunning = false;
+                  masterGain = 0.0f;
                   if (internalRecord != null) {
                       try { internalRecord.stop(); internalRecord.release(); } catch (Exception ignored) {}
                       internalRecord = null;
                   }
                   if (audioTrack != null) {
-                      try { audioTrack.stop(); audioTrack.release(); } catch (Exception ignored) {}
+                      try { audioTrack.pause(); audioTrack.flush(); audioTrack.stop(); audioTrack.release(); } catch (Exception ignored) {}
                       audioTrack = null;
                   }
                   if (mediaProjection != null) {
                       try { mediaProjection.stop(); } catch (Exception ignored) {}
                       mediaProjection = null;
+                  }
+                  if (meterListener != null) {
+                      meterListener.onLevel(0.0f);
+                  }
+              }
+
+              private void restoreBypassAudio() {
+                  AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                  if (am != null) {
+                      try {
+                          am.setMode(AudioManager.MODE_NORMAL);
+                          am.setSpeakerphoneOn(false);
+                      } catch (Exception ignored) {}
                   }
               }
 
@@ -245,6 +266,7 @@ jobs:
               @Override
               public void onDestroy() {
                   stopRouting();
+                  restoreBypassAudio();
                   super.onDestroy();
               }
 
@@ -451,7 +473,7 @@ jobs:
           }
           EOF
 
-      - name: Write MainActivity.java (Plugin + Permission + MediaProjection Bridge)
+      - name: Write MainActivity.java (DSP / BYPASS Mode Bridge)
         run: |
           PKG_DIR="android/app/src/main/java/com/synowski/bintoro"
           rm -f "$PKG_DIR/MainActivity.kt"
@@ -475,25 +497,41 @@ jobs:
           import com.getcapacitor.BridgeActivity;
 
           public class MainActivity extends BridgeActivity {
-              private static final int REQ_MIC = 101;
+              private static final int REQ_PERMS = 101;
               private static final int REQ_CAPTURE = 102;
               private float pendingGain = 1.0f;
               private String pendingOutput = "speaker";
+              private String currentMode = "bypass";
 
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   registerPlugin(BintoroAudioCapturePlugin.class);
                   super.onCreate(savedInstanceState);
-                  requestAudioPermission();
-                  AudioCaptureService.meterListener = level -> runOnUiThread(() ->
-                          bridge.getWebView().evaluateJavascript("window.updateMeter(" + level + ")", null)
-                  );
-                  bridge.getWebView().addJavascriptInterface(new AudioBridge(), "AndroidAudio");
+                  requestRuntimePermissions();
+                  AudioCaptureService.meterListener = level -> runOnUiThread(() -> {
+                      if (bridge != null && bridge.getWebView() != null) {
+                          bridge.getWebView().evaluateJavascript("window.updateMeter(" + level + ")", null);
+                      }
+                  });
+                  if (bridge != null && bridge.getWebView() != null) {
+                      bridge.getWebView().addJavascriptInterface(new AudioBridge(), "AndroidAudio");
+                  }
               }
 
-              private void requestAudioPermission() {
-                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                      ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+              private void requestRuntimePermissions() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                      boolean needMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED;
+                      boolean needNotif = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED;
+                      if (needMic || needNotif) {
+                          ActivityCompat.requestPermissions(this, new String[]{
+                                  Manifest.permission.RECORD_AUDIO,
+                                  Manifest.permission.POST_NOTIFICATIONS
+                          }, REQ_PERMS);
+                      }
+                  } else {
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                          ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, REQ_PERMS);
+                      }
                   }
               }
 
@@ -501,6 +539,7 @@ jobs:
               protected void onActivityResult(int requestCode, int resultCode, Intent data) {
                   super.onActivityResult(requestCode, resultCode, data);
                   if (requestCode == REQ_CAPTURE && resultCode == Activity.RESULT_OK && data != null) {
+                      currentMode = "dsp";
                       AudioCaptureService.masterGain = pendingGain;
                       setAudioOutput(pendingOutput);
                       Intent serviceIntent = new Intent(this, AudioCaptureService.class);
@@ -511,11 +550,39 @@ jobs:
                       } else {
                           startService(serviceIntent);
                       }
+                      notifyMode("dsp");
                   }
+              }
+
+              private void enterBypassMode() {
+                  currentMode = "bypass";
+                  AudioCaptureService.masterGain = 0.0f;
+                  Intent stopIntent = new Intent(this, AudioCaptureService.class);
+                  stopIntent.setAction("STOP");
+                  startService(stopIntent);
+
+                  AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                  if (am != null) {
+                      am.setMode(AudioManager.MODE_NORMAL);
+                      am.setSpeakerphoneOn(false);
+                  }
+                  notifyMode("bypass");
+              }
+
+              private void notifyMode(String mode) {
+                  runOnUiThread(() -> {
+                      if (bridge != null && bridge.getWebView() != null) {
+                          bridge.getWebView().evaluateJavascript(
+                                  "if(window.onBintoroModeChange){window.onBintoroModeChange('" + mode + "');}",
+                                  null
+                          );
+                      }
+                  });
               }
 
               private void setAudioOutput(String mode) {
                   AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                  if (am == null) return;
                   if ("speaker".equals(mode)) {
                       am.setMode(AudioManager.MODE_NORMAL);
                       am.setSpeakerphoneOn(true);
@@ -529,30 +596,50 @@ jobs:
                   @JavascriptInterface
                   public void startAudio(String outputMode, float initialGain) {
                       if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                          requestAudioPermission();
+                          requestRuntimePermissions();
                           return;
                       }
                       pendingOutput = outputMode;
-                      pendingGain = initialGain;
+                      pendingGain = (initialGain > 0.0f) ? initialGain : 1.0f;
                       MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-                      startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
+                      if (mpm != null) {
+                          startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
+                      }
                   }
 
                   @JavascriptInterface
                   public void stopAudio() {
-                      Intent stopIntent = new Intent(MainActivity.this, AudioCaptureService.class);
-                      stopIntent.setAction("STOP");
-                      startService(stopIntent);
+                      enterBypassMode();
+                  }
+
+                  @JavascriptInterface
+                  public void setMode(String mode) {
+                      if ("bypass".equalsIgnoreCase(mode) || "off".equalsIgnoreCase(mode)) {
+                          enterBypassMode();
+                      } else if ("dsp".equalsIgnoreCase(mode) || "on".equalsIgnoreCase(mode)) {
+                          startAudio(pendingOutput, pendingGain);
+                      }
+                  }
+
+                  @JavascriptInterface
+                  public String getMode() {
+                      return currentMode;
                   }
 
                   @JavascriptInterface
                   public void setGain(float newGain) {
-                      AudioCaptureService.masterGain = newGain;
+                      pendingGain = newGain;
+                      if (AudioCaptureService.isRunning) {
+                          AudioCaptureService.masterGain = newGain;
+                      }
                   }
 
                   @JavascriptInterface
                   public void setOutput(String mode) {
-                      setAudioOutput(mode);
+                      pendingOutput = mode;
+                      if ("dsp".equals(currentMode)) {
+                          setAudioOutput(mode);
+                      }
                   }
               }
           }
