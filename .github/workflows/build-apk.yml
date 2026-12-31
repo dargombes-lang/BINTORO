@@ -31,6 +31,35 @@ jobs:
           npm install
           npx cap add android || true
           npx cap sync android
+          - name: Apply launcher icons from uploaded images
+        run: |
+          SRC_MAIN=""
+          for f in "ic_launcher.jpg" "ic_launcher_2.jpg" "ic_launcher.png" "app-icon.png" "logo bintoro.jpg"; do
+            if [ -f "$f" ]; then SRC_MAIN="$f"; break; fi
+          done
+
+          SRC_ROUND="$SRC_MAIN"
+          for f in "ic_launcher_round.jpg" "ic_launcher_round.png"; do
+            if [ -f "$f" ]; then SRC_ROUND="$f"; break; fi
+          done
+
+          if [ -n "$SRC_MAIN" ]; then
+            command -v convert >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y imagemagick)
+            RES="android/app/src/main/res"
+
+            for pair in \
+              "mipmap-mdpi:48" \
+              "mipmap-hdpi:72" \
+              "mipmap-xhdpi:96" \
+              "mipmap-xxhdpi:144" \
+              "mipmap-xxxhdpi:192"; do
+              DIR="${pair%%:*}"
+              SZ="${pair##*:}"
+              mkdir -p "$RES/$DIR"
+              convert "$SRC_MAIN" -resize "${SZ}x${SZ}^" -gravity center -extent "${SZ}x${SZ}" "$RES/$DIR/ic_launcher.png"
+              convert "$SRC_ROUND" -resize "${SZ}x${SZ}^" -gravity center -extent "${SZ}x${SZ}" "$RES/$DIR/ic_launcher_round.png"
+            done
+          fi
 
       - name: Update AndroidManifest.xml (AudioEffect Permissions & Service)
         run: |
