@@ -173,19 +173,48 @@
     return true;
   }
 
-  function ensureLoopbackMeterTap() {
-    if (!audioCtx || !rtaAnalyser || !outAnalyser) return;
-    const tap = preGainNode || micSumNode;
-    if (tap && inAnalyser) {
-      try { tap.connect(inAnalyser); } catch (_) {}
-    }
-    if (finalMasterGainNode) {
-      try {
-        finalMasterGainNode.connect(rtaAnalyser);
-        finalMasterGainNode.connect(outAnalyser);
-      } catch (_) {}
-    }
+  let masterOutAnalyser = null;
+let masterOutFreqData = null;
+
+function ensureMasterOutRtaTap() {
+  if (!audioCtx || !finalMasterGainNode) return rtaAnalyser || null;
+
+  if (!masterOutAnalyser) {
+    masterOutAnalyser = audioCtx.createAnalyser();
+    masterOutAnalyser.fftSize = rtaAnalyser?.fftSize || 4096;
+    masterOutAnalyser.smoothingTimeConstant = 0.72;
+    masterOutAnalyser.minDecibels = -95;
+    masterOutAnalyser.maxDecibels = -5;
+    masterOutFreqData = new Float32Array(masterOutAnalyser.frequencyBinCount);
   }
+
+  try {
+    finalMasterGainNode.disconnect(masterOutAnalyser);
+  } catch (_) {}
+
+  try {
+    finalMasterGainNode.connect(masterOutAnalyser);
+  } catch (_) {}
+
+  return masterOutAnalyser;
+}
+
+function ensureLoopbackMeterTap() {
+  if (!audioCtx || !rtaAnalyser || !outAnalyser) return;
+  const tap = preGainNode || micSumNode;
+  if (tap && inAnalyser) {
+    try {
+      tap.connect(inAnalyser);
+    } catch (_) {}
+  }
+  if (finalMasterGainNode) {
+    try {
+      finalMasterGainNode.connect(rtaAnalyser);
+      finalMasterGainNode.connect(outAnalyser);
+    } catch (_) {}
+  }
+  ensureMasterOutRtaTap();
+}
 
   function attachMediaElementsToDsp() {
     if (!audioCtx || !preGainNode) return;
