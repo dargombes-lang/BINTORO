@@ -61,7 +61,7 @@ jobs:
               f.write(data)
           '
 
-      - name: Write AudioCaptureService.java (DSP Loopback + Clean Bypass)
+      - name: Write AudioCaptureService.java (Foreground Host + Clean Bypass)
         run: |
           PKG_DIR="android/app/src/main/java/com/synowski/bintoro"
           mkdir -p "$PKG_DIR"
@@ -75,17 +75,9 @@ jobs:
           import android.content.Context;
           import android.content.Intent;
           import android.content.pm.ServiceInfo;
-          import android.media.AudioAttributes;
-          import android.media.AudioFormat;
           import android.media.AudioManager;
-          import android.media.AudioPlaybackCaptureConfiguration;
-          import android.media.AudioRecord;
-          import android.media.AudioTrack;
-          import android.media.projection.MediaProjection;
-          import android.media.projection.MediaProjectionManager;
           import android.os.Build;
           import android.os.IBinder;
-          import android.os.Process;
 
           import androidx.annotation.Nullable;
           import androidx.core.app.NotificationCompat;
@@ -94,10 +86,6 @@ jobs:
               public static volatile boolean isRunning = false;
               public static volatile float masterGain = 1.0f;
               public static MeterListener meterListener = null;
-
-              private MediaProjection mediaProjection;
-              private AudioRecord internalRecord;
-              private AudioTrack audioTrack;
 
               public interface MeterListener {
                   void onLevel(float level);
@@ -108,15 +96,14 @@ jobs:
                   if (intent == null) return START_NOT_STICKY;
 
                   if ("STOP".equals(intent.getAction())) {
-                      stopRouting();
+                      isRunning = false;
+                      masterGain = 0.0f;
                       restoreBypassAudio();
+                      if (meterListener != null) meterListener.onLevel(0.0f);
                       stopForeground(true);
                       stopSelf();
                       return START_NOT_STICKY;
                   }
-
-                  int resultCode = intent.getIntExtra("RESULT_CODE", -1);
-                  Intent data = intent.getParcelableExtra("DATA");
 
                   createNotificationChannel();
                   Notification notification = new NotificationCompat.Builder(this, "bintoro_audio_ch")
@@ -130,115 +117,8 @@ jobs:
                   } else {
                       startForeground(1, notification);
                   }
-
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && data != null) {
-                      MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-                      if (mpm != null) {
-                          mediaProjection = mpm.getMediaProjection(resultCode, data);
-                          startRouting();
-                      }
-                  }
-
-                  return START_STICKY;
-              }
-
-              private void startRouting() {
-                  if (isRunning) return;
-
-                  int sampleRate = 48000;
-                  int channelIn = AudioFormat.CHANNEL_IN_MONO;
-                  int channelOut = AudioFormat.CHANNEL_OUT_MONO;
-                  int encoding = AudioFormat.ENCODING_PCM_16BIT;
-
-                  int minBufIn = AudioRecord.getMinBufferSize(sampleRate, channelIn, encoding);
-                  int minBufOut = AudioTrack.getMinBufferSize(sampleRate, channelOut, encoding);
-                  int bufferSize = Math.max(minBufIn, minBufOut);
-
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaProjection != null) {
-                      AudioPlaybackCaptureConfiguration config =
-                              new AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
-                                      .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                                      .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                                      .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                                      .excludeUid(Process.myUid())
-                                      .build();
-
-                      internalRecord = new AudioRecord.Builder()
-                              .setAudioFormat(new AudioFormat.Builder()
-                                      .setEncoding(encoding)
-                                      .setSampleRate(sampleRate)
-                                      .setChannelMask(channelIn)
-                                      .build())
-                              .setAudioPlaybackCaptureConfig(config)
-                              .setBufferSizeInBytes(bufferSize)
-                              .build();
-                  }
-
-                  audioTrack = new AudioTrack.Builder()
-                          .setAudioAttributes(new AudioAttributes.Builder()
-                                  .setUsage(AudioAttributes.USAGE_MEDIA)
-                                  .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                  .build())
-                          .setAudioFormat(new AudioFormat.Builder()
-                                  .setEncoding(encoding)
-                                  .setSampleRate(sampleRate)
-                                  .setChannelMask(channelOut)
-                                  .build())
-                          .setBufferSizeInBytes(bufferSize)
-                          .setTransferMode(AudioTrack.MODE_STREAM)
-                          .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                          .build();
-
-                  if (internalRecord != null) internalRecord.startRecording();
-                  audioTrack.play();
                   isRunning = true;
-
-                  new Thread(() -> {
-                      short[] buffer = new short[Math.max(1, bufferSize / 2)];
-                      int meterCounter = 0;
-                      while (isRunning) {
-                          int read = (internalRecord != null) ? internalRecord.read(buffer, 0, buffer.length) : 0;
-                          if (read > 0) {
-                              int peak = 0;
-                              for (int i = 0; i < read; i++) {
-                                  int processed = Math.round(buffer[i] * masterGain);
-                                  if (processed > Short.MAX_VALUE) processed = Short.MAX_VALUE;
-                                  if (processed < Short.MIN_VALUE) processed = Short.MIN_VALUE;
-                                  buffer[i] = (short) processed;
-                                  int absVal = Math.abs(processed);
-                                  if (absVal > peak) peak = absVal;
-                              }
-                              if (audioTrack != null && isRunning) {
-                                  audioTrack.write(buffer, 0, read);
-                              }
-                              meterCounter++;
-                              if (meterCounter >= 3 && meterListener != null) {
-                                  meterListener.onLevel(peak / 32767.0f);
-                                  meterCounter = 0;
-                              }
-                          }
-                      }
-                  }, "BintoroAudioRouting").start();
-              }
-
-              private void stopRouting() {
-                  isRunning = false;
-                  masterGain = 0.0f;
-                  if (internalRecord != null) {
-                      try { internalRecord.stop(); internalRecord.release(); } catch (Exception ignored) {}
-                      internalRecord = null;
-                  }
-                  if (audioTrack != null) {
-                      try { audioTrack.pause(); audioTrack.flush(); audioTrack.stop(); audioTrack.release(); } catch (Exception ignored) {}
-                      audioTrack = null;
-                  }
-                  if (mediaProjection != null) {
-                      try { mediaProjection.stop(); } catch (Exception ignored) {}
-                      mediaProjection = null;
-                  }
-                  if (meterListener != null) {
-                      meterListener.onLevel(0.0f);
-                  }
+                  return START_STICKY;
               }
 
               private void restoreBypassAudio() {
@@ -265,7 +145,7 @@ jobs:
 
               @Override
               public void onDestroy() {
-                  stopRouting();
+                  isRunning = false;
                   restoreBypassAudio();
                   super.onDestroy();
               }
@@ -278,7 +158,7 @@ jobs:
           }
           EOF
 
-      - name: Write BintoroAudioCapturePlugin.java (Capacitor PCM16 Bridge)
+      - name: Write BintoroAudioCapturePlugin.java (Single PCM16 Loopback Source)
         run: |
           PKG_DIR="android/app/src/main/java/com/synowski/bintoro"
           mkdir -p "$PKG_DIR"
@@ -299,6 +179,7 @@ jobs:
           import android.util.Base64;
 
           import androidx.activity.result.ActivityResult;
+          import androidx.core.content.ContextCompat;
 
           import com.getcapacitor.JSObject;
           import com.getcapacitor.Plugin;
@@ -360,6 +241,14 @@ jobs:
                   }
 
                   try {
+                      Context ctx = getContext();
+                      Intent svc = new Intent(ctx, AudioCaptureService.class);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          ContextCompat.startForegroundService(ctx, svc);
+                      } else {
+                          ctx.startService(svc);
+                      }
+
                       mediaProjection = projectionManager.getMediaProjection(result.getResultCode(), result.getData());
                       startCaptureLoop();
                       if (targetCall != null) {
@@ -381,6 +270,7 @@ jobs:
                           new AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
                                   .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                                   .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                                  .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
                                   .excludeUid(Process.myUid())
                                   .build();
 
@@ -415,6 +305,17 @@ jobs:
                       while (running.get() && audioRecord != null) {
                           int read = audioRecord.read(pcmBytes, 0, pcmBytes.length);
                           if (read > 0) {
+                              float gain = AudioCaptureService.masterGain;
+                              if (gain != 1.0f) {
+                                  for (int i = 0; i + 1 < read; i += 2) {
+                                      int s = (short) ((pcmBytes[i] & 0xFF) | (pcmBytes[i + 1] << 8));
+                                      int v = Math.round(s * gain);
+                                      if (v > Short.MAX_VALUE) v = Short.MAX_VALUE;
+                                      if (v < Short.MIN_VALUE) v = Short.MIN_VALUE;
+                                      pcmBytes[i] = (byte) (v & 0xFF);
+                                      pcmBytes[i + 1] = (byte) ((v >> 8) & 0xFF);
+                                  }
+                              }
                               String b64 = Base64.encodeToString(pcmBytes, 0, read, Base64.NO_WRAP);
                               JSObject payload = new JSObject();
                               payload.put("pcmBase64", b64);
@@ -433,6 +334,12 @@ jobs:
               @PluginMethod
               public void stopSystemLoopback(PluginCall call) {
                   stopCaptureInternal("stopped_by_user");
+                  Context ctx = getContext();
+                  if (ctx != null) {
+                      Intent stopIntent = new Intent(ctx, AudioCaptureService.class);
+                      stopIntent.setAction("STOP");
+                      ctx.startService(stopIntent);
+                  }
                   if (call != null) {
                       JSObject res = new JSObject();
                       res.put("status", "stopped");
@@ -481,12 +388,10 @@ jobs:
           package com.synowski.bintoro;
 
           import android.Manifest;
-          import android.app.Activity;
           import android.content.Context;
           import android.content.Intent;
           import android.content.pm.PackageManager;
           import android.media.AudioManager;
-          import android.media.projection.MediaProjectionManager;
           import android.os.Build;
           import android.os.Bundle;
           import android.webkit.JavascriptInterface;
@@ -498,7 +403,6 @@ jobs:
 
           public class MainActivity extends BridgeActivity {
               private static final int REQ_PERMS = 101;
-              private static final int REQ_CAPTURE = 102;
               private float pendingGain = 1.0f;
               private String pendingOutput = "speaker";
               private String currentMode = "bypass";
@@ -532,25 +436,6 @@ jobs:
                       if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                           ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, REQ_PERMS);
                       }
-                  }
-              }
-
-              @Override
-              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-                  super.onActivityResult(requestCode, resultCode, data);
-                  if (requestCode == REQ_CAPTURE && resultCode == Activity.RESULT_OK && data != null) {
-                      currentMode = "dsp";
-                      AudioCaptureService.masterGain = pendingGain;
-                      setAudioOutput(pendingOutput);
-                      Intent serviceIntent = new Intent(this, AudioCaptureService.class);
-                      serviceIntent.putExtra("RESULT_CODE", resultCode);
-                      serviceIntent.putExtra("DATA", data);
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                          startForegroundService(serviceIntent);
-                      } else {
-                          startService(serviceIntent);
-                      }
-                      notifyMode("dsp");
                   }
               }
 
@@ -601,10 +486,10 @@ jobs:
                       }
                       pendingOutput = outputMode;
                       pendingGain = (initialGain > 0.0f) ? initialGain : 1.0f;
-                      MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-                      if (mpm != null) {
-                          startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
-                      }
+                      AudioCaptureService.masterGain = pendingGain;
+                      setAudioOutput(pendingOutput);
+                      currentMode = "dsp";
+                      notifyMode("dsp");
                   }
 
                   @JavascriptInterface
@@ -629,9 +514,7 @@ jobs:
                   @JavascriptInterface
                   public void setGain(float newGain) {
                       pendingGain = newGain;
-                      if (AudioCaptureService.isRunning) {
-                          AudioCaptureService.masterGain = newGain;
-                      }
+                      AudioCaptureService.masterGain = newGain;
                   }
 
                   @JavascriptInterface
