@@ -1400,7 +1400,17 @@
   }
 
   function bindControls() {
-    if (el("logoLedModeBtn")) el("logoLedModeBtn").onclick = (e) => { e.stopPropagation(); logoLedMode = (logoLedMode + 1) % LOGO_LED_MODES.length; e.currentTarget.textContent = LOGO_LED_MODES[logoLedMode]; };
+    if (el("logoLedModeBtn")) {
+      el("logoLedModeBtn").onclick = (e) => {
+        e.stopPropagation();
+        logoLedMode = (logoLedMode + 1) % LOGO_LED_MODES.length;
+        const label = LOGO_LED_MODES[logoLedMode];
+        e.currentTarget.textContent = label;
+        window.dispatchEvent(new CustomEvent("bintoro:led-mode", { detail: { mode: logoLedMode, label } }));
+        drawLogoRta();
+        updateLogoRhythmLeds(lastOutDb);
+      };
+    }
     if (el("rtaModeBtn")) el("rtaModeBtn").onclick = (e) => { e.stopPropagation(); rtaModeIndex = (rtaModeIndex + 1) % RTA_MODES.length; e.currentTarget.textContent = RTA_LABELS[rtaModeIndex]; drawEqAndRta(); };
     bindEnginePowerButton();
     if (el("androidLoopbackBtn")) {
