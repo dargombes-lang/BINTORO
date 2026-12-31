@@ -22,6 +22,8 @@ jobs:
 
       - name: Install dependencies & sync Android platform
         run: |
+          mkdir -p www
+          cp index.html app.js www/
           npm install
           npx cap add android || true
           npx cap sync android
