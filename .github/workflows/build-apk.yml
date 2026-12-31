@@ -31,21 +31,23 @@ jobs:
           npm install
           npx cap add android || true
           npx cap sync android
-          - name: Apply launcher icons from uploaded images
+
+      - name: Apply launcher icons from uploaded images
         run: |
           SRC_MAIN=""
-          for f in "ic_launcher.jpg" "ic_launcher_2.jpg" "ic_launcher.png" "app-icon.png" "logo bintoro.jpg"; do
+          for f in "ic_launcher.png" "ic_launcher.jpg" "ic_launcher_2.jpg" "app-icon.png" "logo bintoro.jpg"; do
             if [ -f "$f" ]; then SRC_MAIN="$f"; break; fi
           done
 
           SRC_ROUND="$SRC_MAIN"
-          for f in "ic_launcher_round.jpg" "ic_launcher_round.png"; do
+          for f in "ic_launcher_round.png" "ic_launcher_round.jpg"; do
             if [ -f "$f" ]; then SRC_ROUND="$f"; break; fi
           done
 
           if [ -n "$SRC_MAIN" ]; then
             command -v convert >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y imagemagick)
             RES="android/app/src/main/res"
+            mkdir -p "$RES/mipmap-anydpi-v26"
 
             for pair in \
               "mipmap-mdpi:48" \
@@ -59,33 +61,62 @@ jobs:
               convert "$SRC_MAIN" -resize "${SZ}x${SZ}^" -gravity center -extent "${SZ}x${SZ}" "$RES/$DIR/ic_launcher.png"
               convert "$SRC_ROUND" -resize "${SZ}x${SZ}^" -gravity center -extent "${SZ}x${SZ}" "$RES/$DIR/ic_launcher_round.png"
             done
+
+            for pair in \
+              "mipmap-mdpi:108" \
+              "mipmap-hdpi:162" \
+              "mipmap-xhdpi:216" \
+              "mipmap-xxhdpi:324" \
+              "mipmap-xxxhdpi:432"; do
+              DIR="${pair%%:*}"
+              SZ="${pair##*:}"
+              mkdir -p "$RES/$DIR"
+              convert "$SRC_MAIN" -resize "${SZ}x${SZ}^" -gravity center -extent "${SZ}x${SZ}" "$RES/$DIR/ic_launcher_foreground.png"
+              convert -size "${SZ}x${SZ}" xc:"#0c0d10" "$RES/$DIR/ic_launcher_background.png"
+            done
+
+            python3 - << 'PY'
+            from pathlib import Path
+            res_dir = Path("android/app/src/main/res/mipmap-anydpi-v26")
+            res_dir.mkdir(parents=True, exist_ok=True)
+            xml = """<?xml version="1.0" encoding="utf-8"?>
+            <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+                <background android:drawable="@mipmap/ic_launcher_background"/>
+                <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+            </adaptive-icon>
+            """
+            (res_dir / "ic_launcher.xml").write_text(xml, encoding="utf-8")
+            (res_dir / "ic_launcher_round.xml").write_text(xml, encoding="utf-8")
+            PY
           fi
 
       - name: Update AndroidManifest.xml (AudioEffect Permissions & Service)
         run: |
-          python3 -c '
-          path = "android/app/src/main/AndroidManifest.xml"
-          with open(path, "r", encoding="utf-8") as f:
-              data = f.read()
+          python3 - << 'PY'
+          from pathlib import Path
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          data = manifest.read_text(encoding="utf-8")
 
-          perms = """    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-          <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-          <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-          """
+          perms = (
+              '    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n'
+              '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n'
+              '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n'
+          )
           if "MODIFY_AUDIO_SETTINGS" not in data:
               data = data.replace("<application", perms + "    <application", 1)
 
-          service_tag = """        <service
-                  android:name=".AudioEffectService"
-                  android:enabled="true"
-                  android:exported="false" />
-          </application>"""
+          service_tag = (
+              '        <service\n'
+              '            android:name=".AudioEffectService"\n'
+              '            android:enabled="true"\n'
+              '            android:exported="false" />\n'
+              '    </application>'
+          )
           if "AudioEffectService" not in data:
               data = data.replace("</application>", service_tag, 1)
 
-          with open(path, "w", encoding="utf-8") as f:
-              f.write(data)
-          '
+          manifest.write_text(data, encoding="utf-8")
+          PY
 
       - name: Write AudioEffectService.java (Foreground Host for AudioEffect)
         run: |
