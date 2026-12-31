@@ -3,14 +3,13 @@
 
   const ISO_FREQS = [
     16, 20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500,
-    630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000,
-    12500, 16000, 20000,
+    630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000,
+    10000, 12500, 16000, 20000,
   ];
-
   const FREQ_LABELS = [
     "16", "20", "25", "31.5", "40", "50", "63", "80", "100", "125", "160", "200",
-    "250", "315", "400", "500", "630", "800", "1k", "1.25k", "1.6k", "2k", "2.5k",
-    "3.15k", "4k", "5k", "6.3k", "8k", "10k", "13k", "16k", "20k",
+    "250", "315", "400", "500", "630", "800", "1k", "1.25k", "1.6k", "2k",
+    "2.5k", "3.15k", "4k", "5k", "6.3k", "8k", "10k", "13k", "16k", "20k",
   ];
 
   const FINAL_MASTER_MIN_DB = -60;
@@ -30,6 +29,7 @@
 
   let audioCtx = null;
   let engineRunning = false;
+  let engineToggleBusy = false;
   let testOsc = null;
   let testGain = null;
   let testRunning = false;
@@ -109,7 +109,6 @@
 
   let logoLedMode = 0;
   const LOGO_LED_MODES = ["LED: SPECTRUM", "LED: PULSE", "LED: OFF"];
-
   let rtaModeIndex = 0;
   const RTA_MODES = ["curve", "led-bar", "solid-bar", "mirror", "dots"];
   const RTA_LABELS = ["RTA: CURVE", "RTA: LED BAR", "RTA: SOLID BAR", "RTA: MIRROR", "RTA: DOTS"];
@@ -126,16 +125,13 @@
   let bands = createDefaultBands();
   let slotABands = createDefaultBands();
   let slotBBands = createDefaultBands();
-
   let peakHoldBins = new Float32Array(32).fill(-100);
   let smoothRtaBins = new Float32Array(32).fill(-95);
   let dynamicFbqOffsets = new Float32Array(32).fill(0);
-  let lastFbqCheckMs = 0;
 
   const dbToLinear = (db) => Math.pow(10, db / 20);
   const linearToDb = (lin) => (lin <= 0.00001 ? -100 : 20 * Math.log10(lin));
   const clamp = (val, min, max) => Math.min(max, Math.max(min, val));
-
   const getFxPlugin = () => window.Capacitor?.Plugins?.BintoroAudioFx || null;
 
   function updateFxStatus(detail = "") {
@@ -665,7 +661,6 @@
     updateKnobAngle("subLpfCap", subLpfFreq, 50, 160);
     if (el("subPunchVal") && !el("subPunchVal").querySelector("input.inline-val-editor")) el("subPunchVal").textContent = `${subPunchDb >= 0 ? "+" : ""}${subPunchDb.toFixed(1)} dB`;
     updateKnobAngle("subPunchCap", subPunchDb, -12, 12);
-
     const mpeqRanges = [
       { minF: 25, maxF: 250 },
       { minF: 120, maxF: 1200 },
@@ -696,7 +691,6 @@
       makeValueEditable(valId, get, apply);
       updateKnobAngle(`${id.replace(/Knob$/, "")}Cap`, get(), min, max);
     };
-
     bindSimple("gateThreshKnob", "gateThreshVal", () => gateThreshDb, (v) => (gateThreshDb = Math.round(v)), -80, 0, 1, -50, (v) => `${v} dB`);
     bindSimple("gateAttackKnob", "gateAttackVal", () => gateAttackMs, (v) => (gateAttackMs = Math.round(v)), 1, 100, 1, 5, (v) => `${v} ms`);
     bindSimple("gateReleaseKnob", "gateReleaseVal", () => gateReleaseMs, (v) => (gateReleaseMs = Math.round(v)), 20, 1000, 5, 120, (v) => `${v} ms`);
@@ -752,37 +746,41 @@
       bindRotaryKnob(`mpeq${n}QKnob`, () => masterPeqBands[idx].q, setQ, 0.3, 8.0, 0.05, cfg.defQ);
       makeValueEditable(`mpeq${n}QVal`, () => masterPeqBands[idx].q, setQ, { mini: true });
     });
-
     syncSubAndMasterPeqUI();
   }
 
   function setEnginePowerState(on) {
     engineRunning = Boolean(on);
     const btn = el("engineBtn");
-    if (btn) {
-      btn.disabled = false;
-      btn.style.pointerEvents = "auto";
-      btn.dataset.active = engineRunning ? "1" : "0";
-      btn.setAttribute("aria-pressed", engineRunning ? "true" : "false");
-      btn.classList.toggle("on", engineRunning);
-      btn.classList.toggle("active", engineRunning);
-      btn.classList.toggle("is-on", engineRunning);
-      btn.classList.toggle("active-green", engineRunning);
-      btn.classList.toggle("off", !engineRunning);
-      btn.classList.toggle("is-off", !engineRunning);
+    if (!btn) return;
 
-      if (engineRunning) {
-        btn.style.removeProperty("background-color");
-        btn.style.removeProperty("box-shadow");
-        btn.style.removeProperty("color");
-        btn.style.removeProperty("border-color");
-      } else {
-        btn.style.setProperty("background-color", "#1f2937", "important");
-        btn.style.setProperty("box-shadow", "none", "important");
-        btn.style.setProperty("color", "#9ca3af", "important");
-        btn.style.setProperty("border-color", "#374151", "important");
-      }
+    btn.disabled = false;
+    btn.style.pointerEvents = "auto";
+    btn.dataset.active = engineRunning ? "1" : "0";
+    btn.dataset.powerState = engineRunning ? "on" : "off";
+    btn.setAttribute("aria-pressed", engineRunning ? "true" : "false");
+
+    btn.classList.toggle("on", engineRunning);
+    btn.classList.toggle("active", engineRunning);
+    btn.classList.toggle("is-on", engineRunning);
+    btn.classList.toggle("active-green", engineRunning);
+    btn.classList.toggle("off", !engineRunning);
+    btn.classList.toggle("is-off", !engineRunning);
+
+    if (engineRunning) {
+      btn.style.setProperty("background", "linear-gradient(180deg, #22c55e, #15803d)", "important");
+      btn.style.setProperty("background-color", "#16a34a", "important");
+      btn.style.setProperty("color", "#ffffff", "important");
+      btn.style.setProperty("border-color", "#4ade80", "important");
+      btn.style.setProperty("box-shadow", "0 0 12px rgba(34, 197, 94, 0.55)", "important");
+    } else {
+      btn.style.setProperty("background", "linear-gradient(180deg, #27303f, #111827)", "important");
+      btn.style.setProperty("background-color", "#111827", "important");
+      btn.style.setProperty("color", "#9ca3af", "important");
+      btn.style.setProperty("border-color", "#374151", "important");
+      btn.style.setProperty("box-shadow", "none", "important");
     }
+
     updateFxStatus(engineRunning ? "AudioFX Aktif" : "BYPASS (OFF)");
   }
 
@@ -886,7 +884,6 @@
     masterGainNode.connect(finalMasterGainNode);
     finalMasterGainNode.connect(rtaAnalyser);
     finalMasterGainNode.connect(outAnalyser);
-    // Sengaja tidak menyambungkan ke audioCtx.destination untuk audio sistem agar tidak ada replay ganda
 
     applyAllFiltersToDSP();
   }
@@ -1013,7 +1010,10 @@
     ctx.lineWidth = 1;
     for (let g = -12; g <= 12; g += 6) {
       const y = h / 2 - (g / eqRange) * (h * 0.4);
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
     }
     const minLog = Math.log10(16);
     const maxLog = Math.log10(22000);
@@ -1123,7 +1123,8 @@
     } else if (val === "bass") {
       bands = createDefaultBands(); hpfFreq = 25; lpfFreq = 16000; subBoostDb = 8.5;
     } else if (val === "feedback") {
-      bands = createDefaultBands(); hpfFreq = 80; lpfFreq = 16000; [11, 16, 19, 23, 26].forEach((i) => { bands[i].gain = -5.5; bands[i].q = 8.5; });
+      bands = createDefaultBands(); hpfFreq = 80; lpfFreq = 16000;
+      [11, 16, 19, 23, 26].forEach((i) => { bands[i].gain = -5.5; bands[i].q = 8.5; });
     }
     syncAllUI();
     applyAllFiltersToDSP();
@@ -1133,27 +1134,38 @@
   function bindEnginePowerButton() {
     const btn = el("engineBtn");
     if (!btn) return;
+
     btn.disabled = false;
     btn.style.pointerEvents = "auto";
     setEnginePowerState(engineRunning);
+
     btn.onclick = async (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (engineRunning) {
-        await stopNativeAudioFx();
-        if (audioCtx && audioCtx.state === "running") {
-          try { await audioCtx.suspend(); } catch (_) {}
-        }
-        setEnginePowerState(false);
-        return;
-      }
+      e.stopImmediatePropagation();
+
+      if (engineToggleBusy) return;
+      engineToggleBusy = true;
+
+      const nextState = !engineRunning;
+      setEnginePowerState(nextState);
+
       try {
-        await ensureAudioEngine();
-        await syncNativeAudioFx(0);
-        setEnginePowerState(true);
-        updateFinalMasterDsp();
+        if (!nextState) {
+          await stopNativeAudioFx();
+          if (audioCtx && audioCtx.state === "running") {
+            try { await audioCtx.suspend(); } catch (_) {}
+          }
+        } else {
+          await ensureAudioEngine();
+          await syncNativeAudioFx(0);
+          updateFinalMasterDsp();
+        }
       } catch (_) {
-        setEnginePowerState(false);
+        updateFxStatus(nextState ? "AudioFX fallback aktif" : "OFF (error release)");
+      } finally {
+        setEnginePowerState(nextState);
+        engineToggleBusy = false;
       }
     };
   }
@@ -1162,35 +1174,32 @@
     if (el("logoLedModeBtn")) el("logoLedModeBtn").onclick = (e) => { e.stopPropagation(); logoLedMode = (logoLedMode + 1) % LOGO_LED_MODES.length; e.currentTarget.textContent = LOGO_LED_MODES[logoLedMode]; };
     if (el("rtaModeBtn")) el("rtaModeBtn").onclick = (e) => { e.stopPropagation(); rtaModeIndex = (rtaModeIndex + 1) % RTA_MODES.length; e.currentTarget.textContent = RTA_LABELS[rtaModeIndex]; drawEqAndRta(); };
     bindEnginePowerButton();
-
     if (el("androidLoopbackBtn")) {
-      el("androidLoopbackBtn").onclick = async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        await ensureAudioEngine();
-        await syncNativeAudioFx(0);
-        setEnginePowerState(true);
-      };
+      el("androidLoopbackBtn").onclick = async (e) => { e.preventDefault(); e.stopPropagation(); await ensureAudioEngine(); await syncNativeAudioFx(0); setEnginePowerState(true); };
     }
-
     if (el("testToneBtn")) {
       el("testToneBtn").onclick = async (e) => {
         await ensureAudioEngine();
         setEnginePowerState(true);
         if (!testRunning) {
-          testOsc = audioCtx.createOscillator(); testGain = audioCtx.createGain();
-          testOsc.type = "sine"; testOsc.frequency.value = 1000; testGain.gain.value = 0.08;
-          testOsc.connect(testGain); testGain.connect(preGainNode);
+          testOsc = audioCtx.createOscillator();
+          testGain = audioCtx.createGain();
+          testOsc.type = "sine";
+          testOsc.frequency.value = 1000;
+          testGain.gain.value = 0.08;
+          testOsc.connect(testGain);
+          testGain.connect(preGainNode);
           finalMasterGainNode.connect(audioCtx.destination);
           testOsc.start();
-          testRunning = true; e.currentTarget.classList.add("active-amber");
+          testRunning = true;
+          e.currentTarget.classList.add("active-amber");
         } else {
           try { testOsc?.stop(); testOsc?.disconnect(); testGain?.disconnect(); finalMasterGainNode?.disconnect(audioCtx.destination); } catch (_) {}
-          testOsc = null; testGain = null; testRunning = false; e.currentTarget.classList.remove("active-amber");
+          testOsc = null; testGain = null; testRunning = false;
+          e.currentTarget.classList.remove("active-amber");
         }
       };
     }
-
     if (el("finalMasterMuteBtn")) el("finalMasterMuteBtn").onclick = (e) => { finalMasterMuted = !finalMasterMuted; e.currentTarget.classList.toggle("active-red", finalMasterMuted); syncFinalMasterLabel(); updateFinalMasterDsp(); };
     if (el("subBoostBypassBtn")) el("subBoostBypassBtn").onclick = (e) => { subBoostOn = !subBoostOn; e.currentTarget.classList.toggle("active-amber", subBoostOn); applyAllFiltersToDSP(); };
     if (el("subPhaseInvBtn")) el("subPhaseInvBtn").onclick = (e) => { subPhaseInverted = !subPhaseInverted; e.currentTarget.classList.toggle("active-red", subPhaseInverted); applyAllFiltersToDSP(); };
@@ -1204,13 +1213,15 @@
     if (el("rangeBtn")) el("rangeBtn").onclick = (e) => { eqRange = eqRange === 12 ? 6 : 12; e.currentTarget.classList.toggle("active-amber", eqRange === 6); bands.forEach((b) => (b.gain = clamp(b.gain, -eqRange, eqRange))); syncAllUI(); applyAllFiltersToDSP(); pushBandsToNativeFx(); };
     if (el("rtaBtn")) el("rtaBtn").onclick = (e) => { rtaEnabled = !rtaEnabled; e.currentTarget.classList.toggle("active-green", rtaEnabled); };
     if (el("peakHoldBtn")) el("peakHoldBtn").onclick = (e) => { peakHoldEnabled = !peakHoldEnabled; e.currentTarget.classList.toggle("active-green", peakHoldEnabled); if (!peakHoldEnabled) peakHoldBins.fill(-100); };
-    if (el("abBtn")) el("abBtn").onclick = (e) => {
-      dynamicFbqOffsets.fill(0);
-      if (activeSlot === "A") { slotABands = JSON.parse(JSON.stringify(bands)); bands = JSON.parse(JSON.stringify(slotBBands)); activeSlot = "B"; }
-      else { slotBBands = JSON.parse(JSON.stringify(bands)); bands = JSON.parse(JSON.stringify(slotABands)); activeSlot = "A"; }
-      e.currentTarget.classList.toggle("active-amber", activeSlot === "B");
-      syncAllUI(); applyAllFiltersToDSP(); pushBandsToNativeFx();
-    };
+    if (el("abBtn")) {
+      el("abBtn").onclick = (e) => {
+        dynamicFbqOffsets.fill(0);
+        if (activeSlot === "A") { slotABands = JSON.parse(JSON.stringify(bands)); bands = JSON.parse(JSON.stringify(slotBBands)); activeSlot = "B"; }
+        else { slotBBands = JSON.parse(JSON.stringify(bands)); bands = JSON.parse(JSON.stringify(slotABands)); activeSlot = "A"; }
+        e.currentTarget.classList.toggle("active-amber", activeSlot === "B");
+        syncAllUI(); applyAllFiltersToDSP(); pushBandsToNativeFx();
+      };
+    }
     if (el("globalBypassBtn")) el("globalBypassBtn").onclick = (e) => { eqBypassed = !eqBypassed; e.currentTarget.classList.toggle("active-amber", !eqBypassed); applyAllFiltersToDSP(); pushBandsToNativeFx(); };
     if (el("resetEqBtn")) el("resetEqBtn").onclick = () => { dynamicFbqOffsets.fill(0); bands = createDefaultBands(); syncAllUI(); applyAllFiltersToDSP(); pushBandsToNativeFx(); };
     if (el("presetSelect")) el("presetSelect").onchange = (e) => applyPreset(e.target.value);
@@ -1220,7 +1231,12 @@
         const name = nameInput ? nameInput.value.trim() : "";
         if (!name) return;
         const saved = getAllSavedPresets();
-        saved[name] = { bands: JSON.parse(JSON.stringify(bands)), hpf: hpfFreq, lpf: lpfFreq, sub: { on: subBoostOn, phaseInv: subPhaseInverted, freq: subFreq, boost: subBoostDb, lpf: subLpfFreq, punch: subPunchDb }, masterPeq: JSON.parse(JSON.stringify(masterPeqBands)) };
+        saved[name] = {
+          bands: JSON.parse(JSON.stringify(bands)),
+          hpf: hpfFreq, lpf: lpfFreq,
+          sub: { on: subBoostOn, phaseInv: subPhaseInverted, freq: subFreq, boost: subBoostDb, lpf: subLpfFreq, punch: subPunchDb },
+          masterPeq: JSON.parse(JSON.stringify(masterPeqBands)),
+        };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
         if (nameInput) nameInput.value = "";
         loadCustomPresetsDropdown();
