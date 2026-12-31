@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BINTORO Audio Router</title>
+  <style>
+    body { font-family: sans-serif; background: #121212; color: #fff; padding: 20px; }
+    .card { background: #1e1e1e; padding: 16px; border-radius: 8px; margin-bottom: 12px; }
+    button { padding: 12px 16px; font-weight: bold; border: none; border-radius: 6px; width: 100%; margin-top: 8px; }
+    .start { background: #00c853; color: #000; }
+    .stop { background: #ff1744; color: #fff; }
+    select, input[type=range] { width: 100%; margin-top: 8px; padding: 8px; background: #2a2a2a; color: #fff; border: 1px solid #444; border-radius: 4px; }
+    .meter-bg { width: 100%; height: 14px; background: #333; border-radius: 4px; overflow: hidden; margin-top: 8px; }
+    .meter-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #00e676, #ffea00, #ff1744); transition: width 0.05s; }
+  </style>
+</head>
+<body>
+  <h2>BINTORO — Routing Audio HP</h2>
+
+  <div class="card">
+    <label>Input Source (HP):</label>
+    <select id="inputSelect">
+      <option value="mic">Mic Bawaan / Headset</option>
+    </select>
+
+    <label style="display:block; margin-top:12px;">Output Target (HP):</label>
+    <select id="outputSelect">
+      <option value="speaker">Speaker HP</option>
+      <option value="earpiece">Earpiece / Headset</option>
+    </select>
+  </div>
+
+  <div class="card">
+    <label>Monitor Gain: <span id="gainVal">100%</span></label>
+    <input type="range" id="gainSlider" min="0" max="2" step="0.05" value="1" />
+    <div class="meter-bg"><div id="meterBar" class="meter-fill"></div></div>
+  </div>
+
+  <button id="toggleBtn" class="start">START ROUTING</button>
+  <p id="status" style="color:#aaa; font-size:13px;">Status: Standby</p>
+
+  <script src="app.js"></script>
+</body>
+</html>
