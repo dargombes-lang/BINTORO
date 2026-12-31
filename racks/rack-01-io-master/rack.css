@@ -1,0 +1,191 @@
+/* Sembunyikan kontrol kompatibilitas agar tidak muncul di UI namun tetap ada di DOM */
+.rack-01 .routing-hidden-compat {
+  display: none !important;
+}
+
+.rack-01 .rack-grid-3col {
+  display: grid;
+  grid-template-columns: 1fr minmax(260px, 340px) 1fr;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.rack-01 .rack-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rack-01 .rack-panel {
+  height: 100%;
+  background: linear-gradient(180deg, #131519 0%, #1a1d23 100%);
+  border: 1px solid #0c0d10;
+  border-radius: 5px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rack-01 .panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rack-01 .panel-title {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  color: var(--silkscreen-dim);
+  text-transform: uppercase;
+}
+
+.rack-01 .sr-badge {
+  background: #080a0c;
+  border: 1px solid #2e3440;
+  color: var(--cyan-vfd);
+  font-size: 9px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.rack-01 .knob-row-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  align-items: center;
+  justify-items: center;
+}
+
+.rack-01 .knob-unit {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.rack-01 .rotary-knob {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: #1f232b;
+  border: 2px solid #090a0c;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.rack-01 .knob-cap {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #15171c;
+  border: 1px solid #0b0c0e;
+  position: relative;
+  pointer-events: none;
+}
+
+.rack-01 .knob-cap::after {
+  content: "";
+  position: absolute;
+  top: 2.5px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 2.5px;
+  height: 8px;
+  background: var(--behringer-amber);
+}
+
+.rack-01 .knob-label {
+  font-size: 8.5px;
+  font-weight: 800;
+  color: var(--silkscreen);
+  margin-top: 4px;
+}
+
+.rack-01 .knob-val {
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--cyan-vfd);
+}
+
+.rack-01 .inline-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.rack-01 .center-logo-col {
+  justify-content: center;
+}
+
+.rack-01 .logo-led-frame {
+  position: relative;
+  background: #0b0d11;
+  border: 1px solid #2b3240;
+  border-radius: 8px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.rack-01 .led-mode-badge {
+  align-self: flex-end;
+  background: rgba(10, 12, 16, 0.9);
+  border: 1px solid rgba(212, 175, 55, 0.55);
+  color: #ffd56b;
+  font-size: 7.5px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.rack-01 .logo-middle-wrap {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) 8px;
+  gap: 5px;
+  align-items: stretch;
+}
+
+.rack-01 .logo-brand-core {
+  background: #090a0c;
+  border: 1px solid #283244;
+  border-radius: 6px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#logoLedFrame img,
+#logoLedFrame picture img,
+.rack-01 .bintoro-logo-full {
+  position: static !important;
+  inset: auto !important;
+  width: auto !important;
+  height: auto !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+  object-fit: contain !important;
+  object-position: center !important;
+  transform: none !important;
+  display: block !important;
+}
+
+@media (max-width: 900px) {
+  .rack-01 .rack-grid-3col {
+    grid-template-columns: 1fr;
+  }
+}
