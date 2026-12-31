@@ -44,17 +44,14 @@ export function initRack01(ctx = {}) {
   };
   window.addEventListener("bintoro:sr-updated", onSampleRateUpdated);
 
-  const modeBtn = root.querySelector("#logoLedModeBtn");
-  const modes = ["LED: SPECTRUM", "LED: BEAT PULSE", "LED: VU METER"];
-  let modeIdx = 0;
-
-  if (modeBtn) {
-    modeBtn.addEventListener("click", () => {
-      modeIdx = (modeIdx + 1) % modes.length;
-      modeBtn.textContent = modes[modeIdx];
-      root.dataset.ledMode = modes[modeIdx];
-    });
-  }
+  const onLedModeUpdated = (ev) => {
+    const modeBtn = root.querySelector("#logoLedModeBtn");
+    const modeLabel = ev?.detail?.label || modeBtn?.textContent?.trim();
+    if (modeLabel) {
+      root.dataset.ledMode = modeLabel;
+    }
+  };
+  window.addEventListener("bintoro:led-mode", onLedModeUpdated);
 
   return {
     root,
@@ -62,6 +59,7 @@ export function initRack01(ctx = {}) {
     lockAutoRouting,
     destroy: () => {
       window.removeEventListener("bintoro:sr-updated", onSampleRateUpdated);
+      window.removeEventListener("bintoro:led-mode", onLedModeUpdated);
     },
   };
 }
