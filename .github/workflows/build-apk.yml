@@ -56,7 +56,7 @@ jobs:
               f.write(data)
           '
 
-      - name: Write AudioCaptureService.java (Internal Audio Only)
+      - name: Write AudioCaptureService.java (Internal Audio Only - Anti Loopback)
         run: |
           mkdir -p android/app/src/main/java/com/synowski/bintoro
           cat << 'EOF' > android/app/src/main/java/com/synowski/bintoro/AudioCaptureService.java
@@ -78,6 +78,7 @@ jobs:
           import android.media.projection.MediaProjectionManager;
           import android.os.Build;
           import android.os.IBinder;
+          import android.os.Process;
           import androidx.annotation.Nullable;
           import androidx.core.app.NotificationCompat;
 
@@ -147,6 +148,7 @@ jobs:
                               .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                               .addMatchingUsage(AudioAttributes.USAGE_GAME)
                               .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                              .excludeUid(Process.myUid())
                               .build();
 
                       internalRecord = new AudioRecord.Builder()
