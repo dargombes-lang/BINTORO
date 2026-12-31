@@ -28,160 +28,173 @@ jobs:
           npx cap add android || true
           npx cap sync android
 
-      - name: Ensure Audio Permissions
+      - name: Ensure Audio Permissions in AndroidManifest.xml
         run: |
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if ! grep -q "android.permission.RECORD_AUDIO" "$MANIFEST"; then
-            sed -i 's/<application/<uses-permission android:name="android.permission.RECORD_AUDIO" \/>\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" \/>\n    <application/' "$MANIFEST"
-          fi
+          python3 -c '
+          path = "android/app/src/main/AndroidManifest.xml"
+          with open(path, "r") as f:
+              data = f.read()
+          perms = """    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+          """
+          if "RECORD_AUDIO" not in data:
+              data = data.replace("<application", perms + "    <application", 1)
+          with open(path, "w") as f:
+              f.write(data)
+          '
 
-      - name: Write MainActivity.kt (Native Audio Routing)
+      - name: Write MainActivity.java (Native Audio Routing + Mic Permission)
         run: |
+          rm -f android/app/src/main/java/com/synowski/bintoro/MainActivity.kt
           mkdir -p android/app/src/main/java/com/synowski/bintoro
-          cat << 'EOF' > android/app/src/main/java/com/synowski/bintoro/MainActivity.kt
-          package com.synowski.bintoro
+          cat << 'EOF' > android/app/src/main/java/com/synowski/bintoro/MainActivity.java
+          package com.synowski.bintoro;
 
-          import android.Manifest
-          import android.content.Context
-          import android.content.pm.PackageManager
-          import android.media.*
-          import android.os.Bundle
-          import android.webkit.JavascriptInterface
-          import androidx.core.app.ActivityCompat
-          import androidx.core.content.ContextCompat
-          import com.getcapacitor.BridgeActivity
-          import kotlin.concurrent.thread
-          import kotlin.math.abs
+          import android.Manifest;
+          import android.content.Context;
+          import android.content.pm.PackageManager;
+          import android.media.AudioAttributes;
+          import android.media.AudioFormat;
+          import android.media.AudioManager;
+          import android.media.AudioRecord;
+          import android.media.AudioTrack;
+          import android.media.MediaRecorder;
+          import android.os.Bundle;
+          import android.webkit.JavascriptInterface;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.BridgeActivity;
 
-          class MainActivity : BridgeActivity() {
-              private var isRouting = false
-              private var gain = 1.0f
-              private var audioRecord: AudioRecord? = null
-              private var audioTrack: AudioTrack? = null
+          public class MainActivity extends BridgeActivity {
+              private volatile boolean isRouting = false;
+              private volatile float gain = 1.0f;
+              private AudioRecord audioRecord = null;
+              private AudioTrack audioTrack = null;
 
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  requestAudioPermission()
-                  bridge.webView.addJavascriptInterface(AudioBridge(), "AndroidAudio")
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  requestAudioPermission();
+                  bridge.getWebView().addJavascriptInterface(new AudioBridge(), "AndroidAudio");
               }
 
-              private fun requestAudioPermission() {
+              private void requestAudioPermission() {
                   if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                      != PackageManager.PERMISSION_GRANTED
-                  ) {
-                      ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 101)
+                          != PackageManager.PERMISSION_GRANTED) {
+                      ActivityCompat.requestPermissions(this,
+                              new String[]{Manifest.permission.RECORD_AUDIO}, 101);
                   }
               }
 
-              inner class AudioBridge {
+              public class AudioBridge {
                   @JavascriptInterface
-                  fun startAudio(outputMode: String, initialGain: Float) {
-                      if (isRouting) return
-                      if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
-                          != PackageManager.PERMISSION_GRANTED
-                      ) {
-                          requestAudioPermission()
-                          return
+                  public void startAudio(String outputMode, float initialGain) {
+                      if (isRouting) return;
+                      if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO)
+                              != PackageManager.PERMISSION_GRANTED) {
+                          requestAudioPermission();
+                          return;
                       }
 
-                      gain = initialGain
-                      setOutput(outputMode)
+                      gain = initialGain;
+                      setOutput(outputMode);
 
-                      val sampleRate = 48000
-                      val channelIn = AudioFormat.CHANNEL_IN_MONO
-                      val channelOut = AudioFormat.CHANNEL_OUT_MONO
-                      val encoding = AudioFormat.ENCODING_PCM_16BIT
+                      int sampleRate = 48000;
+                      int channelIn = AudioFormat.CHANNEL_IN_MONO;
+                      int channelOut = AudioFormat.CHANNEL_OUT_MONO;
+                      int encoding = AudioFormat.ENCODING_PCM_16BIT;
 
-                      val minInBuf = AudioRecord.getMinBufferSize(sampleRate, channelIn, encoding)
-                      val minOutBuf = AudioTrack.getMinBufferSize(sampleRate, channelOut, encoding)
-                      val bufferSize = maxOf(minInBuf, minOutBuf)
+                      int minInBuf = AudioRecord.getMinBufferSize(sampleRate, channelIn, encoding);
+                      int minOutBuf = AudioTrack.getMinBufferSize(sampleRate, channelOut, encoding);
+                      int bufferSize = Math.max(minInBuf, minOutBuf);
 
-                      audioRecord = AudioRecord(
-                          MediaRecorder.AudioSource.MIC,
-                          sampleRate,
-                          channelIn,
-                          encoding,
-                          bufferSize
-                      )
+                      audioRecord = new AudioRecord(
+                              MediaRecorder.AudioSource.MIC,
+                              sampleRate,
+                              channelIn,
+                              encoding,
+                              bufferSize
+                      );
 
-                      audioTrack = AudioTrack.Builder()
-                          .setAudioAttributes(
-                              AudioAttributes.Builder()
-                                  .setUsage(AudioAttributes.USAGE_MEDIA)
-                                  .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                  .build()
-                          )
-                          .setAudioFormat(
-                              AudioFormat.Builder()
-                                  .setEncoding(encoding)
-                                  .setSampleRate(sampleRate)
-                                  .setChannelMask(channelOut)
-                                  .build()
-                          )
-                          .setBufferSizeInBytes(bufferSize)
-                          .setTransferMode(AudioTrack.MODE_STREAM)
-                          .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                          .build()
+                      audioTrack = new AudioTrack.Builder()
+                              .setAudioAttributes(new AudioAttributes.Builder()
+                                      .setUsage(AudioAttributes.USAGE_MEDIA)
+                                      .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                      .build())
+                              .setAudioFormat(new AudioFormat.Builder()
+                                      .setEncoding(encoding)
+                                      .setSampleRate(sampleRate)
+                                      .setChannelMask(channelOut)
+                                      .build())
+                              .setBufferSizeInBytes(bufferSize)
+                              .setTransferMode(AudioTrack.MODE_STREAM)
+                              .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                              .build();
 
-                      audioRecord?.startRecording()
-                      audioTrack?.play()
-                      isRouting = true
+                      audioRecord.startRecording();
+                      audioTrack.play();
+                      isRouting = true;
 
-                      thread(start = true, priority = Thread.MAX_PRIORITY) {
-                          val buffer = ShortArray(bufferSize / 2)
-                          var meterCounter = 0
+                      new Thread(() -> {
+                          short[] buffer = new short[bufferSize / 2];
+                          int meterCounter = 0;
 
                           while (isRouting) {
-                              val read = audioRecord?.read(buffer, 0, buffer.size) ?: 0
+                              int read = audioRecord.read(buffer, 0, buffer.length);
                               if (read > 0) {
-                                  var peak = 0
-                                  for (i in 0 until read) {
-                                      val processed = (buffer[i] * gain).toInt()
-                                          .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                                      buffer[i] = processed.toShort()
-                                      val absVal = abs(processed)
-                                      if (absVal > peak) peak = absVal
+                                  int peak = 0;
+                                  for (int i = 0; i < read; i++) {
+                                      int processed = Math.round(buffer[i] * gain);
+                                      if (processed > Short.MAX_VALUE) processed = Short.MAX_VALUE;
+                                      if (processed < Short.MIN_VALUE) processed = Short.MIN_VALUE;
+                                      buffer[i] = (short) processed;
+                                      int absVal = Math.abs(processed);
+                                      if (absVal > peak) peak = absVal;
                                   }
-                                  audioTrack?.write(buffer, 0, read)
+                                  audioTrack.write(buffer, 0, read);
 
-                                  meterCounter++
+                                  meterCounter++;
                                   if (meterCounter >= 3) {
-                                      val normLevel = peak / 32767.0f
-                                      runOnUiThread {
-                                          bridge.webView.evaluateJavascript("window.updateMeter($normLevel)", null)
-                                      }
-                                      meterCounter = 0
+                                      float normLevel = peak / 32767.0f;
+                                      runOnUiThread(() ->
+                                              bridge.getWebView().evaluateJavascript(
+                                                      "window.updateMeter(" + normLevel + ")", null));
+                                      meterCounter = 0;
                                   }
                               }
                           }
+                      }).start();
+                  }
+
+                  @JavascriptInterface
+                  public void stopAudio() {
+                      isRouting = false;
+                      if (audioRecord != null) {
+                          audioRecord.stop();
+                          audioRecord.release();
+                          audioRecord = null;
+                      }
+                      if (audioTrack != null) {
+                          audioTrack.stop();
+                          audioTrack.release();
+                          audioTrack = null;
                       }
                   }
 
                   @JavascriptInterface
-                  fun stopAudio() {
-                      isRouting = false
-                      audioRecord?.stop()
-                      audioRecord?.release()
-                      audioRecord = null
-                      audioTrack?.stop()
-                      audioTrack?.release()
-                      audioTrack = null
+                  public void setGain(float newGain) {
+                      gain = newGain;
                   }
 
                   @JavascriptInterface
-                  fun setGain(newGain: Float) {
-                      gain = newGain
-                  }
-
-                  @JavascriptInterface
-                  fun setOutput(mode: String) {
-                      val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                      if (mode == "speaker") {
-                          am.mode = AudioManager.MODE_NORMAL
-                          am.isSpeakerphoneOn = true
+                  public void setOutput(String mode) {
+                      AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                      if ("speaker".equals(mode)) {
+                          am.setMode(AudioManager.MODE_NORMAL);
+                          am.setSpeakerphoneOn(true);
                       } else {
-                          am.mode = AudioManager.MODE_IN_COMMUNICATION
-                          am.isSpeakerphoneOn = false
+                          am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                          am.setSpeakerphoneOn(false);
                       }
                   }
               }
