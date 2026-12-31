@@ -1,41 +1,26 @@
-// Rack 03 Controller: Subwoofer Crossover, Master Parametric EQ & Dynamics
-export function initRack03(ctx = {}) {
-  const root = document.getElementById("rack03");
+// Rack 02 Controller: 32-Band EQ, RTA Visualizer & Crossover
+export function initRack02(ctx = {}) {
+  const root = document.getElementById("rack02");
   if (!root) return null;
 
-  const syncBadges = (ev) => {
-    const detail = ev?.detail || {};
-    if (typeof detail.subBoostOn === "boolean") {
-      root.querySelector("#subBoostBypassBtn")?.classList.toggle("active-amber", detail.subBoostOn);
+  const inBar = root.querySelector("#inLedSegments");
+  const outBar = root.querySelector("#outLedSegments");
+  [inBar, outBar].forEach((bar) => {
+    if (bar && bar.children.length === 0) {
+      for (let i = 0; i < 24; i++) {
+        const seg = document.createElement("div");
+        seg.className = "led-seg";
+        bar.appendChild(seg);
+      }
     }
-    if (typeof detail.subPhaseInverted === "boolean") {
-      root.querySelector("#subPhaseInvBtn")?.classList.toggle("active-red", detail.subPhaseInverted);
-    }
-    if (typeof detail.masterPeqOn === "boolean") {
-      root.querySelector("#masterPeqBypassBtn")?.classList.toggle("active-amber", detail.masterPeqOn);
-    }
-    if (typeof detail.gateEnabled === "boolean") {
-      root.querySelector("#gateBypassBtn")?.classList.toggle("active-green", detail.gateEnabled);
-    }
-    if (typeof detail.compEnabled === "boolean") {
-      root.querySelector("#compBypassBtn")?.classList.toggle("active-amber", detail.compEnabled);
-    }
-    if (typeof detail.limiterEnabled === "boolean") {
-      root.querySelector("#limiterBtn")?.classList.toggle("active-amber", detail.limiterEnabled);
-    }
-    if (typeof detail.phaseInverted === "boolean") {
-      root.querySelector("#phaseBtn")?.classList.toggle("active-amber", detail.phaseInverted);
-    }
-  };
+  });
 
-  window.addEventListener("bintoro:rack03-state", syncBadges);
+  const rtaBtn = root.querySelector("#rtaBtn");
+  const peakHoldBtn = root.querySelector("#peakHoldBtn");
+  const fbqBtn = root.querySelector("#fbqBtn");
+  if (rtaBtn && !rtaBtn.classList.contains("active-green")) rtaBtn.classList.add("active-green");
+  if (peakHoldBtn && !peakHoldBtn.classList.contains("active-green")) peakHoldBtn.classList.add("active-green");
+  if (fbqBtn && !fbqBtn.classList.contains("active-red")) fbqBtn.classList.add("active-red");
 
-  return {
-    root,
-    ctx,
-    syncBadges,
-    destroy: () => {
-      window.removeEventListener("bintoro:rack03-state", syncBadges);
-    },
-  };
+  return { root, ctx };
 }
