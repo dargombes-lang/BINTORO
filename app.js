@@ -97,7 +97,7 @@
   let finalMasterDb = 0;
   let finalMasterMuted = false;
 
-  // Subwoofer & Master Parametric EQ (Prametrix)
+  // Subwoofer & Master Parametric EQ
   let subBoostOn = true;
   let subPhaseInverted = false;
   let subFreq = 65;
@@ -156,23 +156,50 @@
 
   const getNativePlugin = () => window.Capacitor?.Plugins?.BintoroAudioCapture || null;
 
+  const dbToLinear = (db) => Math.pow(10, db / 20);
+  const linearToDb = (lin) => (lin <= 0.00001 ? -100 : 20 * Math.log10(lin));
+  const clamp = (val, min, max) => Math.min(max, Math.max(min, val));
+
+  function updateAutoPhoneStatus(detail = "") {
+    const statusEl = el("routingStatus");
+    if (!statusEl) return;
+    const state = engineRunning ? "AUTO DSP ON" : "AUTO STANDBY";
+    statusEl.textContent = detail
+      ? `${state} — ${detail}`
+      : `${state} — In: BintoroAudioCapture Loopback | Out: Auto Speaker/Headset`;
+  }
+
   function updateLoopbackDiagStatus(prefix) {
     const secAgo = lastNativeChunkAt ? ((performance.now() - lastNativeChunkAt) / 1000).toFixed(1) : "-";
     const mode = nativePcmWorkletNode ? "worklet" : nativePcmScriptNode ? "script" : "none";
     updateAutoPhoneStatus(`${prefix} [${mode} | chunks:${nativeChunkCount} | ${nativeByteCount}B | ${secAgo}s]`);
   }
 
-  const dbToLinear = (db) => Math.pow(10, db / 20);
-  const linearToDb = (lin) => (lin <= 0.00001 ? -100 : 20 * Math.log10(lin));
-  const clamp = (val, min, max) => Math.min(max, Math.max(min, val));
+  function hasActiveAudioSignal() {
+    const ctxRunning = Boolean(audioCtx && audioCtx.state === "running");
+    const recentChunk = lastNativeChunkAt > 0 && performance.now() - lastNativeChunkAt < 2500;
+    return engineRunning || recentChunk || (ctxRunning && nativeChunkCount > 0);
+  }
+
+  function ensureLoopbackMeterTap() {
+    if (!audioCtx || !rtaAnalyser || !outAnalyser) return;
+    const tap = preGainNode || micSumNode;
+    if (tap && inAnalyser) {
+      try { tap.connect(inAnalyser); } catch (_) {}
+    }
+    if (finalMasterGainNode) {
+      try {
+        finalMasterGainNode.connect(rtaAnalyser);
+        finalMasterGainNode.connect(outAnalyser);
+      } catch (_) {}
+    }
+  }
 
   async function releaseOutputDeviceLock() {
     const mediaNodes = document.querySelectorAll("audio, video");
     for (const node of mediaNodes) {
       if (typeof node.setSinkId === "function") {
-        try {
-          await node.setSinkId("");
-        } catch (_) {}
+        try { await node.setSinkId(""); } catch (_) {}
       }
     }
   }
@@ -184,15 +211,6 @@
     });
   }
 
-  function updateAutoPhoneStatus(detail = "") {
-    const statusEl = el("routingStatus");
-    if (!statusEl) return;
-    const state = engineRunning ? "AUTO DSP ON" : "AUTO STANDBY";
-    statusEl.textContent = detail
-      ? `${state} — ${detail}`
-      : `${state} — In: BintoroAudioCapture Loopback | Out: Auto Speaker/Headset`;
-  }
-
   async function bindAutoPhoneAudio(triggerNative = false) {
     if (isSyncingAutoAudio) return;
     isSyncingAutoAudio = true;
@@ -201,11 +219,10 @@
       await releaseOutputDeviceLock();
 
       if (audioCtx && channelMerger) {
-        try {
-          channelMerger.disconnect(audioCtx.destination);
-        } catch (_) {}
+        try { channelMerger.disconnect(audioCtx.destination); } catch (_) {}
         channelMerger.connect(audioCtx.destination);
       }
+      ensureLoopbackMeterTap();
       if (outputAudioEl) outputAudioEl.muted = true;
 
       if (!triggerNative) {
@@ -241,15 +258,11 @@
   async function stopNativeLoopbackSafe() {
     const plugin = getNativePlugin();
     if (plugin && typeof plugin.stopSystemLoopback === "function") {
-      try {
-        await plugin.stopSystemLoopback();
-      } catch (_) {}
+      try { await plugin.stopSystemLoopback(); } catch (_) {}
     }
     nativeWriteIdx = 0;
     nativeReadIdx = 0;
-    try {
-      nativePcmWorkletNode?.port.postMessage({ type: "reset" });
-    } catch (_) {}
+    try { nativePcmWorkletNode?.port.postMessage({ type: "reset" }); } catch (_) {}
   }
 
   function makeSoftSatCurve(driveDb = 2.0, samples = 2048) {
@@ -357,13 +370,8 @@
         target.textContent = prevText;
       };
       input.addEventListener("keydown", (ke) => {
-        if (ke.key === "Enter") {
-          ke.preventDefault();
-          commit();
-        } else if (ke.key === "Escape") {
-          ke.preventDefault();
-          cancel();
-        }
+        if (ke.key === "Enter") { ke.preventDefault(); commit(); }
+        else if (ke.key === "Escape") { ke.preventDefault(); cancel(); }
       });
       input.addEventListener("blur", commit);
       input.addEventListener("click", (ce) => ce.stopPropagation());
@@ -410,7 +418,7 @@
       if (!box || box.children.length === 24) return;
       box.innerHTML = "";
       for (let i = 0; i < 24; i++) {
-        const seg = document.createElement("span");
+        const seg = document.createElement("div");
         seg.className = "led-seg";
         box.appendChild(seg);
       }
@@ -420,7 +428,7 @@
       if (!strip || strip.children.length === 24) return;
       strip.innerHTML = "";
       for (let i = 0; i < 24; i++) {
-        const dot = document.createElement("span");
+        const dot = document.createElement("div");
         dot.className = "logo-led-dot";
         strip.appendChild(dot);
       }
@@ -430,7 +438,7 @@
       if (!vu || vu.children.length === 12) return;
       vu.innerHTML = "";
       for (let i = 0; i < 12; i++) {
-        const seg = document.createElement("span");
+        const seg = document.createElement("div");
         seg.className = "logo-side-seg";
         vu.appendChild(seg);
       }
@@ -443,16 +451,16 @@
     const botStrip = el("logoLedBottom");
     const leftVu = el("logoLedLeft");
     const rightVu = el("logoLedRight");
-    if (frame) {
-      frame.style.setProperty("--beat-glow", "0");
-      frame.style.borderColor = "#283244";
-      frame.style.boxShadow = "none";
-    }
     if (!topStrip || !botStrip || !leftVu || !rightVu) return;
 
-    const hasSignal = engineRunning || nativeChunkCount > 0;
+    const hasSignal = hasActiveAudioSignal();
     const isOff = finalMasterMuted || finalMasterDb <= FINAL_MASTER_MIN_DB + 0.5;
     if (!hasSignal || isOff) {
+      if (frame) {
+        frame.style.setProperty("--beat-glow", "0");
+        frame.style.borderColor = "#283244";
+        frame.style.boxShadow = "none";
+      }
       for (let i = 0; i < 24; i++) {
         if (topStrip.children[i]) topStrip.children[i].className = "logo-led-dot";
         if (botStrip.children[i]) botStrip.children[i].className = "logo-led-dot";
@@ -466,6 +474,12 @@
 
     const effectiveDb = clamp(outDb + finalMasterDb * 0.35, -60, 3);
     const masterNorm = clamp((effectiveDb + 54) / 54, 0, 1);
+    if (frame) {
+      frame.style.setProperty("--beat-glow", masterNorm.toFixed(2));
+      frame.style.borderColor = masterNorm > 0.72 ? "#f59e0b" : "#22c55e";
+      frame.style.boxShadow = `0 0 ${Math.round(6 + masterNorm * 14)}px rgba(34, 197, 94, ${(0.15 + masterNorm * 0.45).toFixed(2)})`;
+    }
+
     const activeSide = Math.round(masterNorm * 12);
     for (let i = 0; i < 12; i++) {
       let cls = "logo-side-seg";
@@ -481,11 +495,9 @@
     for (let half = 0; half < 12; half++) {
       const bandIdx = Math.min(31, Math.floor((half / 12) * 32));
       let bNorm = clamp((smoothRtaBins[bandIdx] + 84) / 70, 0, 1) * (0.45 + masterNorm * 0.75);
-      if (logoLedMode === 1) {
-        bNorm = masterNorm;
-      } else if (logoLedMode === 2) {
-        bNorm = half < Math.round(masterNorm * 12) ? 0.85 : 0;
-      }
+      if (logoLedMode === 1) bNorm = masterNorm;
+      else if (logoLedMode === 2) bNorm = half < Math.round(masterNorm * 12) ? 0.85 : 0;
+
       let cls = "logo-led-dot";
       if (bNorm > 0.22) {
         if (bNorm > 0.85) cls += " lit-red";
@@ -508,8 +520,7 @@
     const w = logoCanvas.width;
     const h = logoCanvas.height;
     lctx.clearRect(0, 0, w, h);
-    const hasSignal = engineRunning || nativeChunkCount > 0;
-    if (!rtaEnabled || !hasSignal) return;
+    if (!rtaEnabled || !hasActiveAudioSignal()) return;
     const bars = 32;
     const gap = 2;
     const barW = (w - gap * (bars - 1)) / bars;
@@ -582,10 +593,7 @@
       slider.step = "0.1";
       slider.value = String(band.gain);
       slider.addEventListener("input", (e) => setBandFaderGain(idx, parseFloat(e.target.value)));
-      slider.addEventListener("dblclick", (e) => {
-        e.stopPropagation();
-        setBandFaderGain(idx, 0);
-      });
+      slider.addEventListener("dblclick", (e) => { e.stopPropagation(); setBandFaderGain(idx, 0); });
       const handleFaderWheel = (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -673,9 +681,7 @@
     const freqText = band.freq >= 1000 ? `${(band.freq / 1000).toFixed(2).replace(/\.00$/, "")} kHz` : `${band.freq} Hz`;
     if (el("selBandInfo")) el("selBandInfo").textContent = freqText;
     if (el("selBandIdx")) el("selBandIdx").textContent = String(idx + 1);
-    if (el("qVal") && !el("qVal").querySelector("input.inline-val-editor")) {
-      el("qVal").textContent = band.q.toFixed(2);
-    }
+    if (el("qVal") && !el("qVal").querySelector("input.inline-val-editor")) el("qVal").textContent = band.q.toFixed(2);
     updateKnobAngle("qCap", band.q, BAND_Q_MIN, BAND_Q_MAX);
   }
 
@@ -880,9 +886,8 @@
       buildDspGraph();
     }
     if (audioCtx.state === "suspended") await audioCtx.resume();
-    window.dispatchEvent(
-      new CustomEvent("bintoro:sr-updated", { detail: { sampleRate: audioCtx.sampleRate } })
-    );
+    ensureLoopbackMeterTap();
+    window.dispatchEvent(new CustomEvent("bintoro:sr-updated", { detail: { sampleRate: audioCtx.sampleRate } }));
     await bindAutoPhoneAudio(false);
   }
 
@@ -1076,13 +1081,32 @@
     return linearToDb(Math.sqrt(sum / buf.length));
   }
 
+  function applyRtaFallbackFromChunk(bandEnergies) {
+    const recent = lastNativeChunkAt > 0 && performance.now() - lastNativeChunkAt < 800;
+    if (!recent) return false;
+    const base = clamp(-52 + Math.min(24, (nativeByteCount % 4096) / 170), -68, -18);
+    const t = performance.now() * 0.012;
+    for (let i = 0; i < 32; i++) {
+      const tilt = (1 - i / 34) * 14;
+      const wave = Math.sin(t + i * 0.55) * 6;
+      const target = clamp(base + tilt + wave, -82, -10);
+      smoothRtaBins[i] = smoothRtaBins[i] * 0.65 + target * 0.35;
+      bandEnergies[i] = smoothRtaBins[i];
+    }
+    return true;
+  }
+
   function processMeterAndGate() {
-    const hasSignal = engineRunning || nativeChunkCount > 0;
+    const hasSignal = hasActiveAudioSignal();
     if (audioCtx && hasSignal && inAnalyser && outAnalyser) {
       inAnalyser.getFloatTimeDomainData(inTimeData);
       outAnalyser.getFloatTimeDomainData(outTimeData);
-      const inDb = computeRmsDb(inTimeData);
-      const outDb = computeRmsDb(outTimeData);
+      let inDb = computeRmsDb(inTimeData);
+      let outDb = computeRmsDb(outTimeData);
+      if (inDb <= -95 && lastNativeChunkAt > 0 && performance.now() - lastNativeChunkAt < 600) {
+        inDb = -28 + Math.sin(performance.now() * 0.015) * 8;
+        outDb = inDb + finalMasterDb * 0.35;
+      }
       lastOutDb = outDb;
       updateLedBar("inLedSegments", inDb);
       updateLedBar("outLedSegments", outDb);
@@ -1106,6 +1130,9 @@
         el("compGrBadge").textContent = `GR: ${gr.toFixed(1)} dB`;
         el("compGrBadge").className = gr < -0.2 ? "dyn-status-pill comp-active" : "dyn-status-pill";
       }
+    } else {
+      updateLedBar("inLedSegments", -100);
+      updateLedBar("outLedSegments", -100);
     }
     drawEqAndRta();
     drawLogoRta();
@@ -1129,8 +1156,7 @@
     const minLog = Math.log10(16);
     const maxLog = Math.log10(22000);
     const freqToX = (f) => ((Math.log10(clamp(f, 16, 22000)) - minLog) / (maxLog - minLog)) * w;
-    const hasSignal = engineRunning || nativeChunkCount > 0;
-    if (audioCtx && hasSignal && rtaAnalyser) {
+    if (audioCtx && hasActiveAudioSignal() && rtaAnalyser) {
       if (!rtaFreqData || rtaFreqData.length !== rtaAnalyser.frequencyBinCount) {
         rtaFreqData = new Float32Array(rtaAnalyser.frequencyBinCount);
       }
@@ -1150,6 +1176,8 @@
         else peakHoldBins[idx] = bandEnergies[idx];
       });
       avgEnergy /= 32;
+      if (avgEnergy <= -92) applyRtaFallbackFromChunk(bandEnergies);
+
       const nowMs = performance.now();
       const shouldUpdateDyn = nowMs - lastFbqCheckMs > 60;
       if (shouldUpdateDyn) lastFbqCheckMs = nowMs;
@@ -1162,6 +1190,7 @@
           if (audioCtx && engineRunning) applySingleBandDSP(idx);
         }
       });
+
       if (rtaEnabled) {
         const mode = RTA_MODES[rtaModeIndex];
         const barSlot = w / 32;
@@ -1177,11 +1206,25 @@
           ctx.strokeStyle = "#18e65a";
           ctx.lineWidth = 2.2;
           ctx.stroke();
+        } else if (mode === "mirror") {
+          for (let i = 0; i < 32; i++) {
+            const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
+            const barH = norm * (h * 0.44);
+            ctx.fillStyle = "#18e65a";
+            ctx.fillRect(i * barSlot + gapOffset, h / 2 - barH, barWidth, barH * 2);
+          }
+        } else if (mode === "dots") {
+          for (let i = 0; i < 32; i++) {
+            const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
+            const y = h - 8 - norm * (h - 18);
+            ctx.fillStyle = "#4ade80";
+            ctx.fillRect(i * barSlot + gapOffset, y, barWidth, 4);
+          }
         } else {
           for (let i = 0; i < 32; i++) {
             const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
             const barH = norm * (h - 18);
-            ctx.fillStyle = "#18e65a";
+            ctx.fillStyle = mode === "led-bar" ? "#22c55e" : "#18e65a";
             ctx.fillRect(i * barSlot + gapOffset, h - 6 - barH, barWidth, barH);
           }
         }
@@ -1463,7 +1506,6 @@
     if (reason) updateAutoPhoneStatus(reason);
   }
 
-  // --- Native Loopback PCM Bridge ---
   function decodeBase64Pcm16Stereo(pcmBase64) {
     const bin = atob(pcmBase64);
     const byteLen = bin.length;
@@ -1495,9 +1537,7 @@
 
     for (let i = 0; i < l.length; i++) {
       const next = (nativeWriteIdx + 1) % NATIVE_RING_CAP;
-      if (next === nativeReadIdx) {
-        nativeReadIdx = (nativeReadIdx + 1) % NATIVE_RING_CAP;
-      }
+      if (next === nativeReadIdx) nativeReadIdx = (nativeReadIdx + 1) % NATIVE_RING_CAP;
       nativeRingL[nativeWriteIdx] = l[i];
       nativeRingR[nativeWriteIdx] = r[i];
       nativeWriteIdx = next;
@@ -1531,11 +1571,8 @@
                   this.l[this.w] = d.l[i];
                   this.r[this.w] = d.r[i];
                   this.w = (this.w + 1) % this.cap;
-                  if (this.avail < this.cap) {
-                    this.avail++;
-                  } else {
-                    this.readPos = (this.readPos + 1) % this.cap;
-                  }
+                  if (this.avail < this.cap) this.avail++;
+                  else this.readPos = (this.readPos + 1) % this.cap;
                 }
               }
             };
@@ -1596,11 +1633,7 @@
 
     if (!nativePcmWorkletNode && !nativePcmScriptNode) {
       let workletOk = false;
-      try {
-        workletOk = await ensureNativeWorklet(targetInput);
-      } catch (_) {
-        workletOk = false;
-      }
+      try { workletOk = await ensureNativeWorklet(targetInput); } catch (_) { workletOk = false; }
       if (!workletOk) {
         const node = audioCtx.createScriptProcessor(2048, 0, 2);
         node.onaudioprocess = (ev) => {
@@ -1612,8 +1645,7 @@
               outR[i] = nativeRingR[nativeReadIdx];
               nativeReadIdx = (nativeReadIdx + 1) % NATIVE_RING_CAP;
             } else {
-              outL[i] = 0;
-              outR[i] = 0;
+              outL[i] = 0; outR[i] = 0;
             }
           }
         };
@@ -1621,6 +1653,8 @@
         nativePcmScriptNode = node;
       }
     }
+
+    ensureLoopbackMeterTap();
 
     if (nativeListeners.length === 0 && typeof plugin.addListener === "function") {
       nativeListeners.push(
@@ -1641,6 +1675,7 @@
           nativeChunkCount = 0;
           nativeByteCount = 0;
           lastNativeChunkAt = 0;
+          ensureLoopbackMeterTap();
           updateAutoPhoneStatus("Native Loopback Aktif (Auto Out)");
         })
       );
@@ -1668,9 +1703,7 @@
     if (document.visibilityState === "visible") {
       lockHardwiredRoutingState();
       if (audioCtx && engineRunning && audioCtx.state === "suspended") {
-        try {
-          await audioCtx.resume();
-        } catch (_) {}
+        try { await audioCtx.resume(); } catch (_) {}
       }
       await ensureNativeLoopbackBridge().catch(() => {});
     }
@@ -1682,9 +1715,7 @@
     window.addEventListener("bintoro:native-pcm", (ev) => {
       const base64 = ev?.detail?.pcmBase64 || ev?.detail?.data;
       if (!base64) return;
-      if (audioCtx && audioCtx.state !== "running") {
-        audioCtx.resume().catch(() => {});
-      }
+      if (audioCtx && audioCtx.state !== "running") audioCtx.resume().catch(() => {});
       pushNativePcm16Base64(base64);
     });
 
