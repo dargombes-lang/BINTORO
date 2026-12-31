@@ -32,110 +32,79 @@ jobs:
           npx cap add android || true
           npx cap sync android
 
-      - name: Update AndroidManifest.xml (Internal Audio Service & Permissions)
+      - name: Update AndroidManifest.xml (AudioEffect Permissions & Service)
         run: |
           python3 -c '
           path = "android/app/src/main/AndroidManifest.xml"
           with open(path, "r", encoding="utf-8") as f:
               data = f.read()
 
-          perms = """    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-          <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+          perms = """    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
           <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-          <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
           <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
           """
-          if "FOREGROUND_SERVICE_MEDIA_PROJECTION" not in data:
+          if "MODIFY_AUDIO_SETTINGS" not in data:
               data = data.replace("<application", perms + "    <application", 1)
 
           service_tag = """        <service
-                  android:name=".AudioCaptureService"
+                  android:name=".AudioEffectService"
                   android:enabled="true"
-                  android:exported="false"
-                  android:foregroundServiceType="mediaProjection" />
+                  android:exported="false" />
           </application>"""
-          if "AudioCaptureService" not in data:
+          if "AudioEffectService" not in data:
               data = data.replace("</application>", service_tag, 1)
 
           with open(path, "w", encoding="utf-8") as f:
               f.write(data)
           '
 
-      - name: Write AudioCaptureService.java (Foreground Host + Clean Bypass)
+      - name: Write AudioEffectService.java (Foreground Host for AudioEffect)
         run: |
           PKG_DIR="android/app/src/main/java/com/synowski/bintoro"
           mkdir -p "$PKG_DIR"
-          cat << 'EOF' > "$PKG_DIR/AudioCaptureService.java"
+          cat << 'EOF' > "$PKG_DIR/AudioEffectService.java"
           package com.synowski.bintoro;
 
           import android.app.Notification;
           import android.app.NotificationChannel;
           import android.app.NotificationManager;
           import android.app.Service;
-          import android.content.Context;
           import android.content.Intent;
-          import android.content.pm.ServiceInfo;
-          import android.media.AudioManager;
           import android.os.Build;
           import android.os.IBinder;
 
           import androidx.annotation.Nullable;
           import androidx.core.app.NotificationCompat;
 
-          public class AudioCaptureService extends Service {
+          public class AudioEffectService extends Service {
               public static volatile boolean isRunning = false;
-              public static volatile float masterGain = 1.0f;
-              public static MeterListener meterListener = null;
-
-              public interface MeterListener {
-                  void onLevel(float level);
-              }
 
               @Override
               public int onStartCommand(Intent intent, int flags, int startId) {
-                  if (intent == null) return START_NOT_STICKY;
-
-                  if ("STOP".equals(intent.getAction())) {
+                  if (intent != null && "STOP".equals(intent.getAction())) {
                       isRunning = false;
-                      masterGain = 0.0f;
-                      restoreBypassAudio();
-                      if (meterListener != null) meterListener.onLevel(0.0f);
                       stopForeground(true);
                       stopSelf();
                       return START_NOT_STICKY;
                   }
 
                   createNotificationChannel();
-                  Notification notification = new NotificationCompat.Builder(this, "bintoro_audio_ch")
-                          .setContentTitle("BINTORO DSP Aktif")
-                          .setContentText("Mode DSP Loopback — Matikan untuk Bypass HP")
+                  Notification notification = new NotificationCompat.Builder(this, "bintoro_fx_ch")
+                          .setContentTitle("BINTORO AudioFX Aktif")
+                          .setContentText("Mode efek native (tanpa replay loopback)")
                           .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                           .build();
 
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                      startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-                  } else {
-                      startForeground(1, notification);
-                  }
+                  startForeground(2, notification);
                   isRunning = true;
                   return START_STICKY;
-              }
-
-              private void restoreBypassAudio() {
-                  AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-                  if (am != null) {
-                      try {
-                          am.setMode(AudioManager.MODE_NORMAL);
-                          am.setSpeakerphoneOn(false);
-                      } catch (Exception ignored) {}
-                  }
               }
 
               private void createNotificationChannel() {
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       NotificationChannel ch = new NotificationChannel(
-                              "bintoro_audio_ch",
-                              "BINTORO Audio Capture",
+                              "bintoro_fx_ch",
+                              "BINTORO AudioFX",
                               NotificationManager.IMPORTANCE_LOW
                       );
                       NotificationManager nm = getSystemService(NotificationManager.class);
@@ -146,7 +115,6 @@ jobs:
               @Override
               public void onDestroy() {
                   isRunning = false;
-                  restoreBypassAudio();
                   super.onDestroy();
               }
 
@@ -158,372 +126,212 @@ jobs:
           }
           EOF
 
-      - name: Write BintoroAudioCapturePlugin.java (Single PCM16 Loopback Source)
+      - name: Write BintoroAudioFxPlugin.java (DynamicsProcessing + Equalizer)
         run: |
           PKG_DIR="android/app/src/main/java/com/synowski/bintoro"
           mkdir -p "$PKG_DIR"
-          cat << 'EOF' > "$PKG_DIR/BintoroAudioCapturePlugin.java"
+          cat << 'EOF' > "$PKG_DIR/BintoroAudioFxPlugin.java"
           package com.synowski.bintoro;
 
-          import android.app.Activity;
           import android.content.Context;
           import android.content.Intent;
-          import android.media.AudioAttributes;
-          import android.media.AudioFormat;
-          import android.media.AudioPlaybackCaptureConfiguration;
-          import android.media.AudioRecord;
-          import android.media.projection.MediaProjection;
-          import android.media.projection.MediaProjectionManager;
+          import android.media.audiofx.DynamicsProcessing;
+          import android.media.audiofx.Equalizer;
           import android.os.Build;
-          import android.os.Process;
-          import android.util.Base64;
 
-          import androidx.activity.result.ActivityResult;
           import androidx.core.content.ContextCompat;
 
+          import com.getcapacitor.JSArray;
           import com.getcapacitor.JSObject;
           import com.getcapacitor.Plugin;
           import com.getcapacitor.PluginCall;
           import com.getcapacitor.PluginMethod;
-          import com.getcapacitor.annotation.ActivityCallback;
           import com.getcapacitor.annotation.CapacitorPlugin;
 
-          import java.util.concurrent.atomic.AtomicBoolean;
-
-          @CapacitorPlugin(name = "BintoroAudioCapture")
-          public class BintoroAudioCapturePlugin extends Plugin {
-              private static final int SAMPLE_RATE = 48000;
-              private static final int CHUNK_FRAMES = 960;
-
-              private MediaProjectionManager projectionManager;
-              private MediaProjection mediaProjection;
-              private AudioRecord audioRecord;
-              private Thread captureThread;
-              private final AtomicBoolean running = new AtomicBoolean(false);
-              private PluginCall pendingStartCall;
-
-              @Override
-              public void load() {
-                  Context ctx = getContext();
-                  projectionManager = (MediaProjectionManager) ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-              }
+          @CapacitorPlugin(name = "BintoroAudioFx")
+          public class BintoroAudioFxPlugin extends Plugin {
+              private static final int PRIORITY = 100;
+              private Equalizer equalizer;
+              private DynamicsProcessing dynProc;
+              private int currentSessionId = 0;
+              private boolean fxEnabled = false;
 
               @PluginMethod
-              public void startSystemLoopback(PluginCall call) {
-                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                      call.reject("AudioPlaybackCapture membutuhkan Android 10 (API 29) atau lebih baru.");
-                      return;
-                  }
-                  if (running.get()) {
-                      JSObject res = new JSObject();
-                      res.put("status", "already_running");
-                      call.resolve(res);
-                      return;
-                  }
-                  if (projectionManager == null) {
-                      call.reject("MediaProjectionManager tidak tersedia.");
-                      return;
-                  }
-                  pendingStartCall = call;
-                  Intent captureIntent = projectionManager.createScreenCaptureIntent();
-                  startActivityForResult(call, captureIntent, "onProjectionResult");
-              }
-
-              @ActivityCallback
-              private void onProjectionResult(PluginCall call, ActivityResult result) {
-                  PluginCall targetCall = (call != null) ? call : pendingStartCall;
-                  pendingStartCall = null;
-
-                  if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
-                      if (targetCall != null) targetCall.reject("Izin MediaProjection dibatalkan.");
-                      emitError("permission_denied");
-                      return;
-                  }
+              public void attachSession(PluginCall call) {
+                  int sessionId = call.getInt("sessionId", 0);
+                  releaseEffects();
+                  currentSessionId = sessionId;
 
                   try {
-                      Context ctx = getContext();
-                      Intent svc = new Intent(ctx, AudioCaptureService.class);
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                          ContextCompat.startForegroundService(ctx, svc);
-                      } else {
-                          ctx.startService(svc);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                          DynamicsProcessing.Config.Builder cfgBuilder =
+                                  new DynamicsProcessing.Config.Builder(
+                                          DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                                          1,
+                                          true, 10,
+                                          true, 10,
+                                          true, 10,
+                                          true
+                                  );
+                          dynProc = new DynamicsProcessing(PRIORITY, sessionId, cfgBuilder.build());
+                          dynProc.setEnabled(true);
                       }
 
-                      mediaProjection = projectionManager.getMediaProjection(result.getResultCode(), result.getData());
-                      startCaptureLoop();
-                      if (targetCall != null) {
-                          JSObject res = new JSObject();
-                          res.put("status", "started");
-                          targetCall.resolve(res);
-                      }
+                      equalizer = new Equalizer(PRIORITY, sessionId);
+                      equalizer.setEnabled(true);
+                      fxEnabled = true;
+
+                      startFxService();
+
+                      JSObject res = new JSObject();
+                      res.put("status", "attached");
+                      res.put("sessionId", sessionId);
+                      res.put("dynamicsProcessing", dynProc != null);
+                      res.put("bands", equalizer.getNumberOfBands());
+                      call.resolve(res);
                   } catch (Exception e) {
-                      stopCaptureInternal("start_failed");
-                      if (targetCall != null) targetCall.reject("Gagal memulai loopback: " + e.getMessage());
-                      emitError(e.getMessage());
+                      releaseEffects();
+                      call.reject("Gagal attach AudioEffect ke session " + sessionId + ": " + e.getMessage());
                   }
-              }
-
-              private void startCaptureLoop() {
-                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || mediaProjection == null) return;
-
-                  AudioPlaybackCaptureConfiguration config =
-                          new AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
-                                  .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                                  .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                                  .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                                  .excludeUid(Process.myUid())
-                                  .build();
-
-                  AudioFormat format = new AudioFormat.Builder()
-                          .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                          .setSampleRate(SAMPLE_RATE)
-                          .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
-                          .build();
-
-                  int minBuf = AudioRecord.getMinBufferSize(
-                          SAMPLE_RATE,
-                          AudioFormat.CHANNEL_IN_STEREO,
-                          AudioFormat.ENCODING_PCM_16BIT
-                  );
-                  int bufSize = Math.max(minBuf, CHUNK_FRAMES * 4 * 2);
-
-                  audioRecord = new AudioRecord.Builder()
-                          .setAudioFormat(format)
-                          .setBufferSizeInBytes(bufSize)
-                          .setAudioPlaybackCaptureConfig(config)
-                          .build();
-
-                  audioRecord.startRecording();
-                  running.set(true);
-
-                  JSObject started = new JSObject();
-                  started.put("sampleRate", SAMPLE_RATE);
-                  notifyListeners("captureStarted", started);
-
-                  captureThread = new Thread(() -> {
-                      byte[] pcmBytes = new byte[CHUNK_FRAMES * 4];
-                      while (running.get() && audioRecord != null) {
-                          int read = audioRecord.read(pcmBytes, 0, pcmBytes.length);
-                          if (read > 0) {
-                              float gain = AudioCaptureService.masterGain;
-                              if (gain != 1.0f) {
-                                  for (int i = 0; i + 1 < read; i += 2) {
-                                      int s = (short) ((pcmBytes[i] & 0xFF) | (pcmBytes[i + 1] << 8));
-                                      int v = Math.round(s * gain);
-                                      if (v > Short.MAX_VALUE) v = Short.MAX_VALUE;
-                                      if (v < Short.MIN_VALUE) v = Short.MIN_VALUE;
-                                      pcmBytes[i] = (byte) (v & 0xFF);
-                                      pcmBytes[i + 1] = (byte) ((v >> 8) & 0xFF);
-                                  }
-                              }
-                              String b64 = Base64.encodeToString(pcmBytes, 0, read, Base64.NO_WRAP);
-                              JSObject payload = new JSObject();
-                              payload.put("pcmBase64", b64);
-                              payload.put("sampleRate", SAMPLE_RATE);
-                              notifyListeners("pcmChunk", payload);
-                          } else if (read < 0) {
-                              emitError("audio_record_read_" + read);
-                              break;
-                          }
-                      }
-                  }, "BintoroLoopbackCapture");
-                  captureThread.setDaemon(true);
-                  captureThread.start();
               }
 
               @PluginMethod
-              public void stopSystemLoopback(PluginCall call) {
-                  stopCaptureInternal("stopped_by_user");
-                  Context ctx = getContext();
-                  if (ctx != null) {
-                      Intent stopIntent = new Intent(ctx, AudioCaptureService.class);
-                      stopIntent.setAction("STOP");
-                      ctx.startService(stopIntent);
-                  }
-                  if (call != null) {
+              public void setEnabled(PluginCall call) {
+                  boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
+                  fxEnabled = enabled;
+                  try {
+                      if (equalizer != null) equalizer.setEnabled(enabled);
+                      if (dynProc != null) dynProc.setEnabled(enabled);
+                      if (!enabled) stopFxService();
                       JSObject res = new JSObject();
-                      res.put("status", "stopped");
+                      res.put("enabled", enabled);
                       call.resolve(res);
+                  } catch (Exception e) {
+                      call.reject("Gagal mengubah status AudioEffect: " + e.getMessage());
                   }
               }
 
-              private void stopCaptureInternal(String reason) {
-                  running.set(false);
-                  if (captureThread != null) {
-                      try { captureThread.join(300); } catch (InterruptedException ignored) {}
-                      captureThread = null;
+              @PluginMethod
+              public void applyEqBands(PluginCall call) {
+                  JSArray gains = call.getArray("gainsDb");
+                  if (gains == null) {
+                      call.reject("gainsDb wajib diisi.");
+                      return;
                   }
-                  if (audioRecord != null) {
-                      try { audioRecord.stop(); audioRecord.release(); } catch (Exception ignored) {}
-                      audioRecord = null;
+                  try {
+                      if (equalizer != null) {
+                          short numBands = equalizer.getNumberOfBands();
+                          short[] range = equalizer.getBandLevelRange();
+                          short minMb = range[0];
+                          short maxMb = range[1];
+                          for (int i = 0; i < numBands; i++) {
+                              int srcIdx = Math.min(gains.length() - 1, (int) ((i / (float) Math.max(1, numBands)) * gains.length()));
+                              double db = gains.optDouble(srcIdx, 0.0);
+                              short mb = (short) Math.max(minMb, Math.min(maxMb, Math.round(db * 100.0)));
+                              equalizer.setBandLevel((short) i, mb);
+                          }
+                      }
+
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynProc != null) {
+                          DynamicsProcessing.Eq eq = dynProc.getPostEqByChannelIndex(0);
+                          if (eq != null) {
+                              int count = Math.min(eq.getBandCount(), gains.length());
+                              for (int b = 0; b < count; b++) {
+                                  DynamicsProcessing.EqBand band = eq.getBand(b);
+                                  band.setGain((float) gains.optDouble(b, 0.0));
+                              }
+                              dynProc.setPostEqByChannelIndex(0, eq);
+                          }
+                      }
+
+                      JSObject res = new JSObject();
+                      res.put("status", "applied");
+                      res.put("sessionId", currentSessionId);
+                      call.resolve(res);
+                  } catch (Exception e) {
+                      call.reject("Gagal menerapkan band EQ: " + e.getMessage());
                   }
-                  if (mediaProjection != null) {
-                      try { mediaProjection.stop(); } catch (Exception ignored) {}
-                      mediaProjection = null;
-                  }
-                  JSObject payload = new JSObject();
-                  payload.put("reason", reason);
-                  notifyListeners("captureStopped", payload);
               }
 
-              private void emitError(String reason) {
-                  JSObject payload = new JSObject();
-                  payload.put("reason", reason != null ? reason : "unknown");
-                  notifyListeners("captureError", payload);
+              @PluginMethod
+              public void setMasterGain(PluginCall call) {
+                  double gainDb = call.getDouble("gainDb", 0.0);
+                  try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynProc != null) {
+                          dynProc.setInputGainAllChannelsTo((float) gainDb);
+                      }
+                      JSObject res = new JSObject();
+                      res.put("gainDb", gainDb);
+                      call.resolve(res);
+                  } catch (Exception e) {
+                      call.reject("Gagal mengatur gain: " + e.getMessage());
+                  }
+              }
+
+              @PluginMethod
+              public void release(PluginCall call) {
+                  releaseEffects();
+                  stopFxService();
+                  JSObject res = new JSObject();
+                  res.put("status", "released");
+                  call.resolve(res);
+              }
+
+              private void startFxService() {
+                  Context ctx = getContext();
+                  if (ctx == null) return;
+                  Intent i = new Intent(ctx, AudioEffectService.class);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      ContextCompat.startForegroundService(ctx, i);
+                  } else {
+                      ctx.startService(i);
+                  }
+              }
+
+              private void stopFxService() {
+                  Context ctx = getContext();
+                  if (ctx == null) return;
+                  Intent i = new Intent(ctx, AudioEffectService.class);
+                  i.setAction("STOP");
+                  ctx.startService(i);
+              }
+
+              private void releaseEffects() {
+                  fxEnabled = false;
+                  if (equalizer != null) {
+                      try { equalizer.release(); } catch (Exception ignored) {}
+                      equalizer = null;
+                  }
+                  if (dynProc != null) {
+                      try { dynProc.release(); } catch (Exception ignored) {}
+                      dynProc = null;
+                  }
               }
 
               @Override
               protected void handleOnDestroy() {
-                  stopCaptureInternal("activity_destroyed");
+                  releaseEffects();
+                  stopFxService();
                   super.handleOnDestroy();
               }
           }
           EOF
 
-      - name: Write MainActivity.java (DSP / BYPASS Mode Bridge)
+      - name: Write MainActivity.java (Register AudioFX Plugin)
         run: |
           PKG_DIR="android/app/src/main/java/com/synowski/bintoro"
           rm -f "$PKG_DIR/MainActivity.kt"
           cat << 'EOF' > "$PKG_DIR/MainActivity.java"
           package com.synowski.bintoro;
 
-          import android.Manifest;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.content.pm.PackageManager;
-          import android.media.AudioManager;
-          import android.os.Build;
           import android.os.Bundle;
-          import android.webkit.JavascriptInterface;
-
-          import androidx.core.app.ActivityCompat;
-          import androidx.core.content.ContextCompat;
-
           import com.getcapacitor.BridgeActivity;
 
           public class MainActivity extends BridgeActivity {
-              private static final int REQ_PERMS = 101;
-              private float pendingGain = 1.0f;
-              private String pendingOutput = "speaker";
-              private String currentMode = "bypass";
-
               @Override
               public void onCreate(Bundle savedInstanceState) {
-                  registerPlugin(BintoroAudioCapturePlugin.class);
+                  registerPlugin(BintoroAudioFxPlugin.class);
                   super.onCreate(savedInstanceState);
-                  requestRuntimePermissions();
-                  AudioCaptureService.meterListener = level -> runOnUiThread(() -> {
-                      if (bridge != null && bridge.getWebView() != null) {
-                          bridge.getWebView().evaluateJavascript("window.updateMeter(" + level + ")", null);
-                      }
-                  });
-                  if (bridge != null && bridge.getWebView() != null) {
-                      bridge.getWebView().addJavascriptInterface(new AudioBridge(), "AndroidAudio");
-                  }
-              }
-
-              private void requestRuntimePermissions() {
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                      boolean needMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED;
-                      boolean needNotif = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED;
-                      if (needMic || needNotif) {
-                          ActivityCompat.requestPermissions(this, new String[]{
-                                  Manifest.permission.RECORD_AUDIO,
-                                  Manifest.permission.POST_NOTIFICATIONS
-                          }, REQ_PERMS);
-                      }
-                  } else {
-                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                          ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, REQ_PERMS);
-                      }
-                  }
-              }
-
-              private void enterBypassMode() {
-                  currentMode = "bypass";
-                  AudioCaptureService.masterGain = 0.0f;
-                  Intent stopIntent = new Intent(this, AudioCaptureService.class);
-                  stopIntent.setAction("STOP");
-                  startService(stopIntent);
-
-                  AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-                  if (am != null) {
-                      am.setMode(AudioManager.MODE_NORMAL);
-                      am.setSpeakerphoneOn(false);
-                  }
-                  notifyMode("bypass");
-              }
-
-              private void notifyMode(String mode) {
-                  runOnUiThread(() -> {
-                      if (bridge != null && bridge.getWebView() != null) {
-                          bridge.getWebView().evaluateJavascript(
-                                  "if(window.onBintoroModeChange){window.onBintoroModeChange('" + mode + "');}",
-                                  null
-                          );
-                      }
-                  });
-              }
-
-              private void setAudioOutput(String mode) {
-                  AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-                  if (am == null) return;
-                  if ("speaker".equals(mode)) {
-                      am.setMode(AudioManager.MODE_NORMAL);
-                      am.setSpeakerphoneOn(true);
-                  } else {
-                      am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                      am.setSpeakerphoneOn(false);
-                  }
-              }
-
-              public class AudioBridge {
-                  @JavascriptInterface
-                  public void startAudio(String outputMode, float initialGain) {
-                      if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                          requestRuntimePermissions();
-                          return;
-                      }
-                      pendingOutput = outputMode;
-                      pendingGain = (initialGain > 0.0f) ? initialGain : 1.0f;
-                      AudioCaptureService.masterGain = pendingGain;
-                      setAudioOutput(pendingOutput);
-                      currentMode = "dsp";
-                      notifyMode("dsp");
-                  }
-
-                  @JavascriptInterface
-                  public void stopAudio() {
-                      enterBypassMode();
-                  }
-
-                  @JavascriptInterface
-                  public void setMode(String mode) {
-                      if ("bypass".equalsIgnoreCase(mode) || "off".equalsIgnoreCase(mode)) {
-                          enterBypassMode();
-                      } else if ("dsp".equalsIgnoreCase(mode) || "on".equalsIgnoreCase(mode)) {
-                          startAudio(pendingOutput, pendingGain);
-                      }
-                  }
-
-                  @JavascriptInterface
-                  public String getMode() {
-                      return currentMode;
-                  }
-
-                  @JavascriptInterface
-                  public void setGain(float newGain) {
-                      pendingGain = newGain;
-                      AudioCaptureService.masterGain = newGain;
-                  }
-
-                  @JavascriptInterface
-                  public void setOutput(String mode) {
-                      pendingOutput = mode;
-                      if ("dsp".equals(currentMode)) {
-                          setAudioOutput(mode);
-                      }
-                  }
               }
           }
           EOF
