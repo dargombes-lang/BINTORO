@@ -170,6 +170,12 @@
     const n = clamp(Number(level) || 0, 0, 1);
     externalMeterLevel = Math.max(n, externalMeterLevel * 0.72);
     lastExternalMeterAt = performance.now();
+    if (engineRunning && (!rtaAnalyser || nativeChunkCount === 0)) {
+      const dbApprox = linearToDb(Math.max(0.0001, n));
+      for (let i = 0; i < 32; i++) {
+        smoothRtaBins[i] = smoothRtaBins[i] * 0.7 + dbApprox * 0.3;
+      }
+    }
   };
 
   window.onBintoroModeChange = (mode) => {
@@ -245,7 +251,7 @@
   }
 
   async function bindAutoPhoneAudio(triggerNative = false) {
-    if (isSyncingAutoAudio) return;
+    if (isSyncingAutoAudio) return false;
     isSyncingAutoAudio = true;
     try {
       hideManualRoutingControls();
@@ -280,10 +286,10 @@
             : "Native Loopback Aktif (Mic OFF • Auto Out)";
           syncLegacyNativeOutput("speaker");
           updateAutoPhoneStatus(statusText);
-          return;
+          return true;
         } catch (err) {
-          updateAutoPhoneStatus(`Loopback fallback: ${err?.message || err}`);
-          return;
+          updateAutoPhoneStatus(`Loopback gagal: ${err?.message || err}`);
+          return false;
         }
       }
 
@@ -293,10 +299,11 @@
         const gainLin = isOff ? 1.0 : dbToLinear(finalMasterDb + masterGainDb * 0.25);
         legacy.startAudio("speaker", Number(clamp(gainLin, 0.1, 4).toFixed(3)));
         updateAutoPhoneStatus("AndroidAudio Loopback Aktif (Mic OFF)");
-        return;
+        return true;
       }
 
       updateAutoPhoneStatus();
+      return !triggerNative;
     } finally {
       isSyncingAutoAudio = false;
     }
@@ -930,7 +937,6 @@
       buildDspGraph();
     }
     if (audioCtx.state === "suspended") await audioCtx.resume();
-    setEnginePowerState(true);
     await bindAutoPhoneAudio(false);
   }
 
@@ -1333,7 +1339,11 @@
       try {
         await ensureAudioEngine();
         await ensureNativeLoopbackBridge();
-        await bindAutoPhoneAudio(true);
+        const ok = await bindAutoPhoneAudio(true);
+        if (!ok) {
+          setEnginePowerState(false);
+          return;
+        }
         syncLegacyNativeGain();
         setEnginePowerState(true);
         updateFinalMasterDsp();
@@ -1371,9 +1381,12 @@
             return;
           }
           await ensureNativeLoopbackBridge();
-          await bindAutoPhoneAudio(true);
-          lbBtn.dataset.loopbackActive = "1";
-          lbBtn.classList.add("active-green");
+          const ok = await bindAutoPhoneAudio(true);
+          if (ok) {
+            lbBtn.dataset.loopbackActive = "1";
+            lbBtn.classList.add("active-green");
+            setEnginePowerState(true);
+          }
         } catch (err) {
           lbBtn.dataset.loopbackActive = "0";
           lbBtn.classList.remove("active-green");
@@ -1385,6 +1398,7 @@
     if (el("testToneBtn")) {
       el("testToneBtn").onclick = async (e) => {
         await ensureAudioEngine();
+        setEnginePowerState(true);
         if (!testRunning) {
           testOsc = audioCtx.createOscillator(); testGain = audioCtx.createGain();
           testOsc.type = "sine"; testOsc.frequency.value = 1000; testGain.gain.value = 0.08;
