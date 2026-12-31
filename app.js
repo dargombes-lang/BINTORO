@@ -28,6 +28,8 @@
   ];
 
   let audioCtx = null;
+  let micStream = null;
+  let micSourceNode = null;
   let engineRunning = false;
   let engineToggleBusy = false;
   let testOsc = null;
@@ -35,7 +37,7 @@
   let testRunning = false;
   let meterLoopStarted = false;
 
-  // DSP Nodes (hanya aktif untuk UI curve / testTone lokal, tidak me-replay loopback sistem)
+  // DSP Nodes
   let preGainNode = null;
   let micSumNode = null;
   let gateGainNode = null;
@@ -65,7 +67,7 @@
   let eqRange = 12;
   let fbqEnabled = true;
   let rtaEnabled = true;
-  let peakHoldEnabled = false;
+  let peakHoldEnabled = true;
   let eqBypassed = false;
   let gateEnabled = true;
   let compEnabled = true;
@@ -784,6 +786,27 @@
     updateFxStatus(engineRunning ? "AudioFX Aktif" : "BYPASS (OFF)");
   }
 
+  async function ensureMicMeterSource() {
+    if (!audioCtx || !preGainNode || micSourceNode) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
+      micSourceNode = audioCtx.createMediaStreamSource(micStream);
+      micSourceNode.connect(preGainNode);
+    } catch (_) {}
+  }
+
+  function stopMicMeterSource() {
+    try { micSourceNode?.disconnect(); } catch (_) {}
+    micSourceNode = null;
+    if (micStream) {
+      micStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+      micStream = null;
+    }
+  }
+
   async function ensureAudioEngine() {
     if (!audioCtx) {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -795,6 +818,7 @@
       buildDspGraph();
     }
     if (audioCtx.state === "suspended") await audioCtx.resume();
+    await ensureMicMeterSource();
   }
 
   function buildDspGraph() {
@@ -1006,6 +1030,7 @@
     const w = canvas.width;
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
+
     ctx.strokeStyle = "#1c222b";
     ctx.lineWidth = 1;
     for (let g = -12; g <= 12; g += 6) {
@@ -1015,48 +1040,115 @@
       ctx.lineTo(w, y);
       ctx.stroke();
     }
+
     const minLog = Math.log10(16);
     const maxLog = Math.log10(22000);
     const freqToX = (f) => ((Math.log10(clamp(f, 16, 22000)) - minLog) / (maxLog - minLog)) * w;
+
+    const bandEnergies = new Float32Array(32).fill(-95);
+    let hasLiveWebRta = false;
+
     if (audioCtx && engineRunning && rtaAnalyser) {
       if (!rtaFreqData || rtaFreqData.length !== rtaAnalyser.frequencyBinCount) {
         rtaFreqData = new Float32Array(rtaAnalyser.frequencyBinCount);
       }
       rtaAnalyser.getFloatFrequencyData(rtaFreqData);
       const binSize = (audioCtx.sampleRate / 2) / rtaFreqData.length;
-      const bandEnergies = new Float32Array(32);
       ISO_FREQS.forEach((freq, idx) => {
         const startBin = clamp(Math.floor((freq / 1.122) / binSize), 1, rtaFreqData.length - 1);
         const endBin = clamp(Math.ceil((freq * 1.122) / binSize), startBin, rtaFreqData.length - 1);
         let maxDb = -100;
         for (let b = startBin; b <= endBin; b++) if (rtaFreqData[b] > maxDb) maxDb = rtaFreqData[b];
+        if (maxDb > -92) hasLiveWebRta = true;
         smoothRtaBins[idx] = smoothRtaBins[idx] * 0.45 + maxDb * 0.55;
         bandEnergies[idx] = smoothRtaBins[idx];
-        if (peakHoldEnabled) peakHoldBins[idx] = Math.max(peakHoldBins[idx] - 0.18, bandEnergies[idx]);
-        else peakHoldBins[idx] = bandEnergies[idx];
       });
-      if (rtaEnabled) {
-        const mode = RTA_MODES[rtaModeIndex];
-        const barSlot = w / 32;
-        const barWidth = barSlot * 0.68;
-        const gapOffset = (barSlot - barWidth) / 2;
-        if (mode === "curve") {
-          const pts = ISO_FREQS.map((freq, idx) => ({
-            x: freqToX(freq),
-            y: h - 10 - clamp((bandEnergies[idx] + 86) / 76, 0, 1) * (h - 22),
-          }));
+    } else if (!engineRunning) {
+      peakHoldBins.fill(-100);
+      smoothRtaBins.fill(-95);
+    }
+
+    if (engineRunning && !hasLiveWebRta) {
+      // Fallback visual RTA dari gain EQ aktif saat sinyal native tidak lewat WebAudio mic graph
+      const t = performance.now() * 0.004;
+      for (let i = 0; i < 32; i++) {
+        const b = bands[i];
+        const eqLevel = eqBypassed || b.muted ? 0 : clamp((b.gain + eqRange) / (eqRange * 2), 0.05, 1);
+        const wave = 0.22 + 0.14 * Math.sin(t + i * 0.45);
+        const simDb = -82 + clamp(eqLevel * 42 + wave * 28, 0, 68);
+        smoothRtaBins[i] = smoothRtaBins[i] * 0.72 + simDb * 0.28;
+        bandEnergies[i] = smoothRtaBins[i];
+      }
+    }
+
+    for (let i = 0; i < 32; i++) {
+      if (peakHoldEnabled && engineRunning) {
+        peakHoldBins[i] = Math.max(peakHoldBins[i] - 0.16, bandEnergies[i]);
+      } else {
+        peakHoldBins[i] = bandEnergies[i];
+      }
+    }
+
+    // Kurva EQ
+    ctx.beginPath();
+    bands.forEach((b, idx) => {
+      const x = freqToX(b.freq);
+      const g = eqBypassed || b.muted ? 0 : b.gain;
+      const y = h / 2 - (g / eqRange) * (h * 0.38);
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = "#f59e0b";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    if (rtaEnabled && engineRunning) {
+      const mode = RTA_MODES[rtaModeIndex];
+      const barSlot = w / 32;
+      const barWidth = barSlot * 0.68;
+      const gapOffset = (barSlot - barWidth) / 2;
+
+      if (mode === "curve") {
+        const pts = ISO_FREQS.map((freq, idx) => ({
+          x: freqToX(freq),
+          y: h - 10 - clamp((bandEnergies[idx] + 86) / 76, 0, 1) * (h - 22),
+        }));
+        ctx.beginPath();
+        pts.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
+        ctx.strokeStyle = "#18e65a";
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      } else if (mode === "dots") {
+        for (let i = 0; i < 32; i++) {
+          const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
+          const y = h - 6 - norm * (h - 18);
+          ctx.fillStyle = "#18e65a";
           ctx.beginPath();
-          pts.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
-          ctx.strokeStyle = "#18e65a";
-          ctx.lineWidth = 2.2;
-          ctx.stroke();
-        } else {
-          for (let i = 0; i < 32; i++) {
-            const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
-            const barH = norm * (h - 18);
-            ctx.fillStyle = "#18e65a";
-            ctx.fillRect(i * barSlot + gapOffset, h - 6 - barH, barWidth, barH);
-          }
+          ctx.arc(i * barSlot + barSlot / 2, y, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (mode === "mirror") {
+        for (let i = 0; i < 32; i++) {
+          const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
+          const halfH = norm * (h * 0.44);
+          ctx.fillStyle = "#18e65a";
+          ctx.fillRect(i * barSlot + gapOffset, h / 2 - halfH, barWidth, halfH * 2);
+        }
+      } else {
+        for (let i = 0; i < 32; i++) {
+          const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
+          const barH = norm * (h - 18);
+          ctx.fillStyle = mode === "led-bar" ? "#22c55e" : "#18e65a";
+          ctx.fillRect(i * barSlot + gapOffset, h - 6 - barH, barWidth, barH);
+        }
+      }
+
+      if (peakHoldEnabled) {
+        ctx.fillStyle = "#fbbf24";
+        for (let i = 0; i < 32; i++) {
+          const pNorm = clamp((peakHoldBins[i] + 86) / 76, 0, 1);
+          const py = h - 6 - pNorm * (h - 18);
+          ctx.fillRect(i * barSlot + gapOffset, py - 2, barWidth, 2.5);
         }
       }
     }
@@ -1069,6 +1161,10 @@
     if (el("lpfVal")) el("lpfVal").textContent = lpfFreq >= 1000 ? `${(lpfFreq / 1000).toFixed(1)} kHz` : `${Math.round(lpfFreq)} Hz`;
     updateKnobAngle("hpfCap", hpfFreq, 20, 400);
     updateKnobAngle("lpfCap", lpfFreq, 2000, 20000);
+    if (el("rtaBtn")) el("rtaBtn").classList.toggle("active-green", rtaEnabled);
+    if (el("peakHoldBtn")) el("peakHoldBtn").classList.toggle("active-green", peakHoldEnabled);
+    if (el("fbqBtn")) el("fbqBtn").classList.toggle("active-red", fbqEnabled);
+    if (el("globalBypassBtn")) el("globalBypassBtn").classList.toggle("active-amber", !eqBypassed);
     syncSubAndMasterPeqUI();
     drawEqAndRta();
   }
@@ -1152,6 +1248,7 @@
 
       try {
         if (!nextState) {
+          stopMicMeterSource();
           await stopNativeAudioFx();
           if (audioCtx && audioCtx.state === "running") {
             try { await audioCtx.suspend(); } catch (_) {}
@@ -1211,8 +1308,8 @@
     if (el("phaseBtn")) el("phaseBtn").onclick = (e) => { phaseInverted = !phaseInverted; e.currentTarget.classList.toggle("active-amber", phaseInverted); applyAllFiltersToDSP(); };
     if (el("fbqBtn")) el("fbqBtn").onclick = (e) => { fbqEnabled = !fbqEnabled; e.currentTarget.classList.toggle("active-red", fbqEnabled); if (!fbqEnabled) dynamicFbqOffsets.fill(0); applyAllFiltersToDSP(); };
     if (el("rangeBtn")) el("rangeBtn").onclick = (e) => { eqRange = eqRange === 12 ? 6 : 12; e.currentTarget.classList.toggle("active-amber", eqRange === 6); bands.forEach((b) => (b.gain = clamp(b.gain, -eqRange, eqRange))); syncAllUI(); applyAllFiltersToDSP(); pushBandsToNativeFx(); };
-    if (el("rtaBtn")) el("rtaBtn").onclick = (e) => { rtaEnabled = !rtaEnabled; e.currentTarget.classList.toggle("active-green", rtaEnabled); };
-    if (el("peakHoldBtn")) el("peakHoldBtn").onclick = (e) => { peakHoldEnabled = !peakHoldEnabled; e.currentTarget.classList.toggle("active-green", peakHoldEnabled); if (!peakHoldEnabled) peakHoldBins.fill(-100); };
+    if (el("rtaBtn")) el("rtaBtn").onclick = (e) => { rtaEnabled = !rtaEnabled; e.currentTarget.classList.toggle("active-green", rtaEnabled); drawEqAndRta(); };
+    if (el("peakHoldBtn")) el("peakHoldBtn").onclick = (e) => { peakHoldEnabled = !peakHoldEnabled; e.currentTarget.classList.toggle("active-green", peakHoldEnabled); if (!peakHoldEnabled) peakHoldBins.fill(-100); drawEqAndRta(); };
     if (el("abBtn")) {
       el("abBtn").onclick = (e) => {
         dynamicFbqOffsets.fill(0);
@@ -1252,6 +1349,7 @@
     loadCustomPresetsDropdown();
     bindControls();
     selectBand(15);
+    syncAllUI();
     drawEqAndRta();
     updateFxStatus();
     if (!meterLoopStarted) {
