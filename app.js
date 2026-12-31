@@ -520,73 +520,95 @@ function ensureLoopbackMeterTap() {
     });
   }
 
-  function updateLogoRhythmLeds(outDb) {
-    const frame = el("logoLedFrame");
-    const topStrip = el("logoLedTop");
-    const botStrip = el("logoLedBottom");
-    const leftVu = el("logoLedLeft");
-    const rightVu = el("logoLedRight");
-    if (!topStrip || !botStrip || !leftVu || !rightVu) return;
-
-    const hasSignal = hasActiveAudioSignal();
-    const isOff = finalMasterMuted || finalMasterDb <= FINAL_MASTER_MIN_DB + 0.5;
-    if (!hasSignal || isOff) {
-      if (frame) {
-        frame.style.setProperty("--beat-glow", "0");
-        frame.style.borderColor = "#283244";
-        frame.style.boxShadow = "none";
-      }
-      for (let i = 0; i < 24; i++) {
-        if (topStrip.children[i]) topStrip.children[i].className = "logo-led-dot";
-        if (botStrip.children[i]) botStrip.children[i].className = "logo-led-dot";
-      }
-      for (let i = 0; i < 12; i++) {
-        if (leftVu.children[i]) leftVu.children[i].className = "logo-side-seg";
-        if (rightVu.children[i]) rightVu.children[i].className = "logo-side-seg";
-      }
-      return;
-    }
-
-    const effectiveDb = clamp(outDb + finalMasterDb * 0.35, -60, 3);
-    const masterNorm = clamp((effectiveDb + 54) / 54, 0, 1);
-    if (frame) {
-      frame.style.setProperty("--beat-glow", masterNorm.toFixed(2));
-      frame.style.borderColor = masterNorm > 0.72 ? "#f59e0b" : "#22c55e";
-      frame.style.boxShadow = `0 0 ${Math.round(6 + masterNorm * 14)}px rgba(34, 197, 94, ${(0.15 + masterNorm * 0.45).toFixed(2)})`;
-    }
-
-    const activeSide = Math.round(masterNorm * 12);
-    for (let i = 0; i < 12; i++) {
-      let cls = "logo-side-seg";
-      if (i < activeSide) {
-        if (i >= 10) cls += " lit-red";
-        else if (i >= 7) cls += " lit-orange";
-        else cls += " lit-green";
-      }
-      if (leftVu.children[i]) leftVu.children[i].className = cls;
-      if (rightVu.children[i]) rightVu.children[i].className = cls;
-    }
-
-    for (let half = 0; half < 12; half++) {
-      const bandIdx = Math.min(31, Math.floor((half / 12) * 32));
-      let bNorm = clamp((smoothRtaBins[bandIdx] + 84) / 70, 0, 1) * (0.45 + masterNorm * 0.75);
-      if (logoLedMode === 1) bNorm = masterNorm;
-      else if (logoLedMode === 2) bNorm = half < Math.round(masterNorm * 12) ? 0.85 : 0;
-
-      let cls = "logo-led-dot";
-      if (bNorm > 0.22) {
-        if (bNorm > 0.85) cls += " lit-red";
-        else if (bNorm > 0.62) cls += " lit-amber";
-        else cls += " lit-green";
-      }
-      const leftIdx = 11 - half;
-      const rightIdx = 12 + half;
-      if (topStrip.children[leftIdx]) topStrip.children[leftIdx].className = cls;
-      if (topStrip.children[rightIdx]) topStrip.children[rightIdx].className = cls;
-      if (botStrip.children[leftIdx]) botStrip.children[leftIdx].className = cls;
-      if (botStrip.children[rightIdx]) botStrip.children[rightIdx].className = cls;
-    }
+  function getRtaMasterLevelDb() {
+  if (!engineRunning || finalMasterMuted || finalMasterDb <= FINAL_MASTER_MIN_DB + 0.5) {
+    return -100;
   }
+  let sum = 0;
+  for (let i = 0; i < 32; i++) {
+    sum += clamp((smoothRtaBins[i] + 86) / 74, 0, 1);
+  }
+  const avgNorm = sum / 32;
+  return avgNorm <= 0.005 ? -100 : -54 + avgNorm * 54;
+}
+
+function updateLogoRhythmLeds(outDb) {
+  const frame = el("logoLedFrame");
+  const topStrip = el("logoLedTop");
+  const botStrip = el("logoLedBottom");
+  const leftVu = el("logoLedLeft");
+  const rightVu = el("logoLedRight");
+  if (!topStrip || !botStrip || !leftVu || !rightVu) return;
+
+  const isOff =
+    !engineRunning || finalMasterMuted || finalMasterDb <= FINAL_MASTER_MIN_DB + 0.5;
+  const rtaDb = getRtaMasterLevelDb();
+  const refDb =
+    Number.isFinite(outDb) && outDb > -95 ? Math.max(outDb, rtaDb * 0.5) : rtaDb;
+
+  if (isOff || refDb <= -95) {
+    if (frame) {
+      frame.style.setProperty("--beat-glow", "0");
+      frame.style.borderColor = "#283244";
+      frame.style.boxShadow = "none";
+    }
+    for (let i = 0; i < 24; i++) {
+      if (topStrip.children[i]) topStrip.children[i].className = "logo-led-dot";
+      if (botStrip.children[i]) botStrip.children[i].className = "logo-led-dot";
+    }
+    for (let i = 0; i < 12; i++) {
+      if (leftVu.children[i]) leftVu.children[i].className = "logo-side-seg";
+      if (rightVu.children[i]) rightVu.children[i].className = "logo-side-seg";
+    }
+    return;
+  }
+
+  const effectiveDb = clamp(refDb + finalMasterDb * 0.35, -60, 3);
+  const masterNorm = clamp((effectiveDb + 54) / 54, 0, 1);
+
+  if (frame) {
+    frame.style.setProperty("--beat-glow", masterNorm.toFixed(2));
+    frame.style.borderColor = masterNorm > 0.72 ? "#f59e0b" : "#22c55e";
+    frame.style.boxShadow = `0 0 ${Math.round(6 + masterNorm * 14)}px rgba(34, 197, 94, ${(
+      0.15 +
+      masterNorm * 0.45
+    ).toFixed(2)})`;
+  }
+
+  const activeSide = Math.round(masterNorm * 12);
+  for (let i = 0; i < 12; i++) {
+    let cls = "logo-side-seg";
+    if (i < activeSide) {
+      if (i >= 10) cls += " lit-red";
+      else if (i >= 7) cls += " lit-orange";
+      else cls += " lit-green";
+    }
+    if (leftVu.children[i]) leftVu.children[i].className = cls;
+    if (rightVu.children[i]) rightVu.children[i].className = cls;
+  }
+
+  for (let half = 0; half < 12; half++) {
+    const bandIdx = Math.min(31, Math.floor((half / 12) * 32));
+    let bNorm =
+      clamp((smoothRtaBins[bandIdx] + 84) / 70, 0, 1) * (0.45 + masterNorm * 0.75);
+    if (logoLedMode === 1) bNorm = masterNorm;
+    else if (logoLedMode === 2) bNorm = half < Math.round(masterNorm * 12) ? 0.85 : 0;
+
+    let cls = "logo-led-dot";
+    if (bNorm > 0.22) {
+      if (bNorm > 0.85) cls += " lit-red";
+      else if (bNorm > 0.62) cls += " lit-amber";
+      else cls += " lit-green";
+    }
+
+    const leftIdx = 11 - half;
+    const rightIdx = 12 + half;
+    if (topStrip.children[leftIdx]) topStrip.children[leftIdx].className = cls;
+    if (topStrip.children[rightIdx]) topStrip.children[rightIdx].className = cls;
+    if (botStrip.children[leftIdx]) botStrip.children[leftIdx].className = cls;
+    if (botStrip.children[rightIdx]) botStrip.children[rightIdx].className = cls;
+  }
+}
 
   function drawLogoRta() {
     const logoCanvas = el("logoRtaCanvas");
