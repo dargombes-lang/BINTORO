@@ -172,10 +172,16 @@
     lastExternalMeterAt = performance.now();
   };
 
+  window.onBintoroModeChange = (mode) => {
+    const isDsp = String(mode).toLowerCase() === "dsp";
+    setEnginePowerState(isDsp);
+    updateAutoPhoneStatus(isDsp ? "Mode DSP Aktif" : "Mode BYPASS (Suara HP Asli)");
+  };
+
   function updateAutoPhoneStatus(detail = "") {
     const statusEl = el("routingStatus");
     if (!statusEl) return;
-    const state = engineRunning ? "AUTO DSP ON" : "AUTO STANDBY";
+    const state = engineRunning ? "AUTO DSP ON" : "BYPASS / STANDBY";
     statusEl.textContent = detail
       ? `${state} — ${detail}`
       : `${state} — In: HP Loopback (Mic OFF) | Out: Auto Speaker/Headset`;
@@ -272,6 +278,7 @@
           const statusText = res?.status === "already_running"
             ? "Native Loopback Sudah Berjalan"
             : "Native Loopback Aktif (Mic OFF • Auto Out)";
+          syncLegacyNativeOutput("speaker");
           updateAutoPhoneStatus(statusText);
           return;
         } catch (err) {
@@ -283,8 +290,8 @@
       const legacy = getLegacyBridge();
       if (triggerNative && legacy && typeof legacy.startAudio === "function") {
         const isOff = finalMasterMuted || finalMasterDb <= FINAL_MASTER_MIN_DB + 0.5;
-        const gainLin = isOff ? 0 : dbToLinear(finalMasterDb + masterGainDb * 0.25);
-        legacy.startAudio("speaker", Number(clamp(gainLin, 0, 4).toFixed(3)));
+        const gainLin = isOff ? 1.0 : dbToLinear(finalMasterDb + masterGainDb * 0.25);
+        legacy.startAudio("speaker", Number(clamp(gainLin, 0.1, 4).toFixed(3)));
         updateAutoPhoneStatus("AndroidAudio Loopback Aktif (Mic OFF)");
         return;
       }
@@ -301,8 +308,11 @@
       try { await capPlugin.stopSystemLoopback(); } catch (_) {}
     }
     const legacy = getLegacyBridge();
-    if (legacy && typeof legacy.stopAudio === "function") {
-      try { legacy.stopAudio(); } catch (_) {}
+    if (legacy) {
+      try {
+        if (typeof legacy.setMode === "function") legacy.setMode("bypass");
+        else if (typeof legacy.stopAudio === "function") legacy.stopAudio();
+      } catch (_) {}
     }
     nativeWriteIdx = 0;
     nativeReadIdx = 0;
@@ -905,7 +915,7 @@
         btn.style.setProperty("border-color", "#374151", "important");
       }
     }
-    updateAutoPhoneStatus(engineRunning ? "DSP Aktif" : "Standby (OFF)");
+    updateAutoPhoneStatus(engineRunning ? "DSP Aktif" : "BYPASS (OFF)");
   }
 
   async function ensureAudioEngine() {
@@ -1150,6 +1160,10 @@
         el("compGrBadge").textContent = `GR: ${gr.toFixed(1)} dB`;
         el("compGrBadge").className = gr < -0.2 ? "dyn-status-pill comp-active" : "dyn-status-pill";
       }
+    } else {
+      updateLedBar("inLedSegments", -100);
+      updateLedBar("outLedSegments", -100);
+      if (el("dbReadout")) el("dbReadout").textContent = "IN: -inf dB | OUT: -inf dB";
     }
     drawEqAndRta();
     drawLogoRta();
@@ -1309,10 +1323,10 @@
       e.preventDefault();
       e.stopPropagation();
       if (engineRunning) {
+        await stopNativeLoopbackSafe();
         if (audioCtx && audioCtx.state === "running") {
           try { await audioCtx.suspend(); } catch (_) {}
         }
-        await stopNativeLoopbackSafe();
         setEnginePowerState(false);
         return;
       }
@@ -1320,6 +1334,7 @@
         await ensureAudioEngine();
         await ensureNativeLoopbackBridge();
         await bindAutoPhoneAudio(true);
+        syncLegacyNativeGain();
         setEnginePowerState(true);
         updateFinalMasterDsp();
       } catch (_) {
@@ -1352,7 +1367,7 @@
             await stopNativeLoopbackSafe();
             lbBtn.dataset.loopbackActive = "0";
             lbBtn.classList.remove("active-green");
-            updateAutoPhoneStatus("Loopback dihentikan");
+            updateAutoPhoneStatus("Loopback dihentikan (Bypass HP)");
             return;
           }
           await ensureNativeLoopbackBridge();
@@ -1497,27 +1512,40 @@
     if (reason) updateAutoPhoneStatus(reason);
   }
 
-  function decodeBase64Pcm16Stereo(pcmBase64) {
+  function decodeBase64Pcm16(pcmBase64) {
     const bin = atob(pcmBase64);
     const byteLen = bin.length;
-    if (byteLen < 4) return null;
-    const frameCount = byteLen >> 2;
-    const l = new Float32Array(frameCount);
-    const r = new Float32Array(frameCount);
+    if (byteLen < 2) return null;
     const bytes = new Uint8Array(byteLen);
     for (let i = 0; i < byteLen; i++) bytes[i] = bin.charCodeAt(i);
     const view = new DataView(bytes.buffer);
-    for (let i = 0; i < frameCount; i++) {
-      const off = i * 4;
-      l[i] = view.getInt16(off, true) / 32768;
-      r[i] = view.getInt16(off + 2, true) / 32768;
+
+    if (byteLen % 4 === 0) {
+      const frameCount = byteLen >> 2;
+      const l = new Float32Array(frameCount);
+      const r = new Float32Array(frameCount);
+      for (let i = 0; i < frameCount; i++) {
+        const off = i * 4;
+        l[i] = view.getInt16(off, true) / 32768;
+        r[i] = view.getInt16(off + 2, true) / 32768;
+      }
+      return { l, r };
+    }
+
+    const sampleCount = byteLen >> 1;
+    const l = new Float32Array(sampleCount);
+    const r = new Float32Array(sampleCount);
+    for (let i = 0; i < sampleCount; i++) {
+      const s = view.getInt16(i * 2, true) / 32768;
+      l[i] = s;
+      r[i] = s;
     }
     return { l, r };
   }
 
   function pushNativePcm16Base64(pcmBase64) {
     if (!pcmBase64) return;
-    const decoded = decodeBase64Pcm16Stereo(pcmBase64);
+    const decoded = decodeBase64Pcm16(pcmBase64);
     if (!decoded) return;
     const { l, r } = decoded;
 
@@ -1576,7 +1604,7 @@
             if (!out || out.length < 2) return true;
             const outL = out[0];
             const outR = out[1];
-            const prebuffer = 3600;
+            const prebuffer = 2400;
             if (!this.primed && this.avail < prebuffer) {
               outL.fill(0); outR.fill(0);
               return true;
@@ -1667,6 +1695,7 @@
           nativeChunkCount = 0;
           nativeByteCount = 0;
           lastNativeChunkAt = 0;
+          setEnginePowerState(true);
           updateAutoPhoneStatus("Native Loopback Aktif (Mic OFF • Auto Out)");
         })
       );
@@ -1699,14 +1728,21 @@
 
   if (!hardwiredWindowListenersBound) {
     hardwiredWindowListenersBound = true;
-    window.addEventListener("bintoro:native-pcm", (ev) => {
+    window.addEventListener("bintoro:native-pcm", async (ev) => {
       const base64 = ev?.detail?.pcmBase64 || ev?.detail?.data;
       if (!base64) return;
-      if (audioCtx && audioCtx.state !== "running") audioCtx.resume().catch(() => {});
+      await ensureAudioEngine();
+      if (!nativePcmWorkletNode && !nativePcmScriptNode) {
+        await ensureNativeLoopbackBridge().catch(() => {});
+      }
+      nativeChunkCount++;
+      nativeByteCount += base64.length;
+      lastNativeChunkAt = performance.now();
       pushNativePcm16Base64(base64);
     });
     window.addEventListener("bintoro:capture-stopped", (ev) => {
       resetNativeLoopbackBuffer(`Loopback berhenti (${ev?.detail?.reason || "stopped"})`);
+      setEnginePowerState(false);
     });
     window.addEventListener("bintoro:capture-error", (ev) => {
       resetNativeLoopbackBuffer(`Loopback error: ${ev?.detail?.reason || "unknown"}`);
