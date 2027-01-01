@@ -71,16 +71,35 @@
   let outputAudioEl = null;
 
   // Native Android RTA Bridge
-  let nativeRtaBins = null;
-  let lastNativeRtaMs = 0;
+let nativeRtaBins = null;
+let nativeChunkCount = 0;
+let lastNativeRtaMs = 0;
 
-  window.addEventListener("bintoro:native-rta", (ev) => {
-    const bins = ev?.detail?.bins;
-    if (Array.isArray(bins) && bins.length >= 32) {
-      nativeRtaBins = bins;
-      lastNativeRtaMs = performance.now();
+function handleNativeRtaEvent(ev) {
+  let payload = ev?.detail;
+  if (typeof payload === "string") {
+    try {
+      payload = JSON.parse(payload);
+    } catch (_) {
+      payload = null;
     }
-  });
+  }
+  const bins = Array.isArray(payload?.bins)
+    ? payload.bins
+    : Array.isArray(payload)
+      ? payload
+      : null;
+  if (!bins || bins.length < 32) return;
+
+  nativeRtaBins = bins.map((v) => Number(v)).filter((v) => Number.isFinite(v));
+  nativeChunkCount += 1;
+  lastNativeRtaMs = performance.now();
+}
+
+if (!window.__bintoroNativeRtaBound) {
+  window.__bintoroNativeRtaBound = true;
+  window.addEventListener("bintoro:native-rta", handleNativeRtaEvent);
+}
 
   // Media element taps so in-app audio automatically enters DSP/RTA/LED
   const tappedMediaEls = new WeakSet();
