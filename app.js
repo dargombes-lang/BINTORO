@@ -70,6 +70,18 @@
   let rtaFreqData = null;
   let outputAudioEl = null;
 
+  // Native Android RTA Bridge
+  let nativeRtaBins = null;
+  let lastNativeRtaMs = 0;
+
+  window.addEventListener("bintoro:native-rta", (ev) => {
+    const bins = ev?.detail?.bins;
+    if (Array.isArray(bins) && bins.length >= 32) {
+      nativeRtaBins = bins;
+      lastNativeRtaMs = performance.now();
+    }
+  });
+
   // Media element taps so in-app audio automatically enters DSP/RTA/LED
   const tappedMediaEls = new WeakSet();
   let mediaTapObserver = null;
@@ -235,7 +247,6 @@
     });
     mediaTapObserver.observe(document.body, { childList: true, subtree: true });
   }
-
   async function syncNativeFxAttach(sessionId = 0) {
     const fx = getFxPlugin();
     if (!fx || typeof fx.attachSession !== "function") return;
@@ -608,7 +619,6 @@
       if (botStrip.children[rightIdx]) botStrip.children[rightIdx].className = cls;
     }
   }
-
   function drawLogoRta() {
     const logoCanvas = el("logoRtaCanvas");
     if (!logoCanvas) return;
@@ -871,7 +881,6 @@
       updateKnobAngle(`mpeq${n}QCap`, b.q, 0.3, 8.0);
     });
   }
-
   function initAllKnobs() {
     const bindSimple = (id, valId, get, set, min, max, step, def, fmt) => {
       const apply = (v) => {
@@ -1298,7 +1307,17 @@
     let hasLiveSignal = false;
     let maxBandDb = -100;
 
-    if (!isMutedOrOff && audioCtx && audioCtx.state === "running" && analyser) {
+    if (!isMutedOrOff && nativeRtaBins && performance.now() - lastNativeRtaMs < 300) {
+      for (let i = 0; i < 32; i++) {
+        const valDb = clamp(Number(nativeRtaBins[i] ?? -95), -95, -5);
+        smoothRtaBins[i] = smoothRtaBins[i] * 0.4 + valDb * 0.6;
+        bandEnergies[i] = smoothRtaBins[i];
+        if (bandEnergies[i] > maxBandDb) maxBandDb = bandEnergies[i];
+      }
+      hasLiveSignal = maxBandDb > -88;
+    }
+
+    if (!hasLiveSignal && !isMutedOrOff && audioCtx && audioCtx.state === "running" && analyser) {
       const freqBuf =
         analyser === masterOutAnalyser
           ? masterOutFreqData && masterOutFreqData.length === analyser.frequencyBinCount
@@ -1548,7 +1567,9 @@
       el("logoLedModeBtn").onclick = (e) => {
         e.stopPropagation();
         logoLedMode = (logoLedMode + 1) % LOGO_LED_MODES.length;
-        e.currentTarget.textContent = LOGO_LED_MODES[logoLedMode];
+        const label = LOGO_LED_MODES[logoLedMode];
+        e.currentTarget.textContent = label;
+        window.dispatchEvent(new CustomEvent("bintoro:led-mode", { detail: { modeIndex: logoLedMode, label } }));
       };
     }
     if (el("rtaModeBtn")) {
