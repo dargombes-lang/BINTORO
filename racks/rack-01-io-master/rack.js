@@ -1,7 +1,30 @@
 // Rack 01 Controller: Single Hardwired Loopback I/O, Trim, Master Out & Logo LED
 export function initRack01(ctx = {}) {
-  const root = document.getElementById("rack01");
+  const root =
+    document.getElementById("rack01") ||
+    document.querySelector(`${ctx.target || "#mount-rack-01"} .rack-01`) ||
+    document.querySelector(".rack-01");
   if (!root) return null;
+
+  const ensureLogoLeds = () => {
+    const fillStrip = (selector, count, className) => {
+      const strip = root.querySelector(selector);
+      if (!strip || strip.children.length === count) return;
+      strip.innerHTML = "";
+      for (let i = 0; i < count; i++) {
+        const seg = document.createElement("span");
+        seg.className = className;
+        strip.appendChild(seg);
+      }
+    };
+
+    fillStrip("#logoLedTop", 24, "logo-led-dot");
+    fillStrip("#logoLedBottom", 24, "logo-led-dot");
+    fillStrip("#logoLedLeft", 12, "logo-side-seg");
+    fillStrip("#logoLedRight", 12, "logo-side-seg");
+  };
+
+  ensureLogoLeds();
 
   const lockAutoRouting = () => {
     const inputSelect = root.querySelector("#inputSelect");
@@ -9,14 +32,14 @@ export function initRack01(ctx = {}) {
     const outputSelect = root.querySelector("#outputSelect");
     const outChannelMode = root.querySelector("#outChannelMode");
 
-    const syncSelect = (node, value) => {
-      if (!node) return;
-      if (node.value !== value) {
-        node.value = value;
-        node.dispatchEvent(new Event("change", { bubbles: true }));
+    const syncSelect = (el, value) => {
+      if (!el) return;
+      if (el.value !== value) {
+        el.value = value;
+        el.dispatchEvent(new Event("change", { bubbles: true }));
       }
-      node.setAttribute("tabindex", "-1");
-      node.setAttribute("aria-hidden", "true");
+      el.setAttribute("tabindex", "-1");
+      el.setAttribute("aria-hidden", "true");
     };
 
     syncSelect(inputSelect, "auto-phone");
@@ -44,22 +67,31 @@ export function initRack01(ctx = {}) {
   };
   window.addEventListener("bintoro:sr-updated", onSampleRateUpdated);
 
-  const onLedModeUpdated = (ev) => {
-    const modeBtn = root.querySelector("#logoLedModeBtn");
-    const modeLabel = ev?.detail?.label || modeBtn?.textContent?.trim();
-    if (modeLabel) {
-      root.dataset.ledMode = modeLabel;
-    }
-  };
-  window.addEventListener("bintoro:led-mode", onLedModeUpdated);
+  const modeBtn = root.querySelector("#logoLedModeBtn");
+  const modes = ["LED: SPECTRUM", "LED: BEAT PULSE", "LED: VU METER"];
+  let modeIdx = 0;
+
+  if (modeBtn && !modeBtn.dataset.bound) {
+    modeBtn.dataset.bound = "1";
+    modeBtn.addEventListener("click", () => {
+      modeIdx = (modeIdx + 1) % modes.length;
+      modeBtn.textContent = modes[modeIdx];
+      root.dataset.ledMode = modes[modeIdx];
+      window.dispatchEvent(
+        new CustomEvent("bintoro:logo-led-mode", {
+          detail: { modeIndex: modeIdx, label: modes[modeIdx] },
+        })
+      );
+    });
+  }
 
   return {
     root,
     ctx,
+    ensureLogoLeds,
     lockAutoRouting,
     destroy: () => {
       window.removeEventListener("bintoro:sr-updated", onSampleRateUpdated);
-      window.removeEventListener("bintoro:led-mode", onLedModeUpdated);
     },
   };
 }
