@@ -1,3 +1,4 @@
+/* Sembunyikan kontrol kompatibilitas agar tidak muncul di UI namun tetap ada di DOM */
 .rack-01 .routing-hidden-compat {
   display: none !important;
 }
@@ -40,14 +41,14 @@
   font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.9px;
-  color: var(--silkscreen-dim, #8a919e);
+  color: var(--silkscreen-dim);
   text-transform: uppercase;
 }
 
 .rack-01 .sr-badge {
   background: #080a0c;
   border: 1px solid #2e3440;
-  color: var(--cyan-vfd, #1ce8ff);
+  color: var(--cyan-vfd);
   font-size: 9px;
   font-weight: 800;
   padding: 2px 6px;
@@ -102,20 +103,20 @@
   transform: translateX(-50%);
   width: 2.5px;
   height: 8px;
-  background: var(--behringer-amber, #ff9d00);
+  background: var(--behringer-amber);
 }
 
 .rack-01 .knob-label {
   font-size: 8.5px;
   font-weight: 800;
-  color: var(--silkscreen, #d4d8df);
+  color: var(--silkscreen);
   margin-top: 4px;
 }
 
 .rack-01 .knob-val {
   font-size: 9px;
   font-weight: 700;
-  color: var(--cyan-vfd, #1ce8ff);
+  color: var(--cyan-vfd);
 }
 
 .rack-01 .inline-row {
@@ -159,7 +160,6 @@
 }
 
 .rack-01 .logo-brand-core {
-  position: relative;
   background: #090a0c;
   border: 1px solid #283244;
   border-radius: 6px;
@@ -174,7 +174,7 @@
 .rack-01 .bintoro-logo-full {
   position: static !important;
   inset: auto !important;
-  width: 100% !important;
+  width: auto !important;
   height: auto !important;
   max-width: 100% !important;
   max-height: 100% !important;
