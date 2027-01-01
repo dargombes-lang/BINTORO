@@ -1,0 +1,586 @@
+name: BINTORO
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install dependencies & sync Android platform
+        run: |
+          mkdir -p www
+          cp index.html app.js www/
+          [ -f styles.css ] && cp styles.css www/ || true
+          [ -f "logo bintoro.jpg" ] && cp "logo bintoro.jpg" www/ || true
+          [ -d racks ] && cp -r racks www/ || true
+          npm install
+          npx cap add android || true
+          npx cap sync android
+
+      - name: Apply launcher icons from uploaded images
+        run: |
+          SRC_MAIN=""
+          for f in "ic_launcher.png" "ic_launcher.jpg" "ic_launcher_2.jpg" "app-icon.png" "logo bintoro.jpg"; do
+            if [ -f "$f" ]; then SRC_MAIN="$f"; break; fi
+          done
+
+          SRC_ROUND="$SRC_MAIN"
+          for f in "ic_launcher_round.png" "ic_launcher_round.jpg"; do
+            if [ -f "$f" ]; then SRC_ROUND="$f"; break; fi
+          done
+
+          if [ -n "$SRC_MAIN" ]; then
+            command -v convert >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y imagemagick)
+            RES="android/app/src/main/res"
+            mkdir -p "$RES/mipmap-anydpi-v26"
+
+            for pair in \
+              "mipmap-mdpi:48" \
+              "mipmap-hdpi:72" \
+              "mipmap-xhdpi:96" \
+              "mipmap-xxhdpi:144" \
+              "mipmap-xxxhdpi:192"; do
+              DIR="${pair%%:*}"
+              SZ="${pair##*:}"
+              mkdir -p "$RES/$DIR"
+              convert "$SRC_MAIN" -resize "${SZ}x${SZ}^" -gravity center -extent "${SZ}x${SZ}" "$RES/$DIR/ic_launcher.png"
+              convert "$SRC_ROUND" -resize "${SZ}x${SZ}^" -gravity center -extent "${SZ}x${SZ}" "$RES/$DIR/ic_launcher_round.png"
+            done
+
+            for pair in \
+              "mipmap-mdpi:108" \
+              "mipmap-hdpi:162" \
+              "mipmap-xhdpi:216" \
+              "mipmap-xxhdpi:324" \
+              "mipmap-xxxhdpi:432"; do
+              DIR="${pair%%:*}"
+              SZ="${pair##*:}"
+              mkdir -p "$RES/$DIR"
+              convert "$SRC_MAIN" -resize "${SZ}x${SZ}^" -gravity center -extent "${SZ}x${SZ}" "$RES/$DIR/ic_launcher_foreground.png"
+              convert -size "${SZ}x${SZ}" xc:"#0c0d10" "$RES/$DIR/ic_launcher_background.png"
+            done
+
+            printf '%s\n' \
+              '<?xml version="1.0" encoding="utf-8"?>' \
+              '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">' \
+              '    <background android:drawable="@mipmap/ic_launcher_background"/>' \
+              '    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>' \
+              '</adaptive-icon>' \
+              > "$RES/mipmap-anydpi-v26/ic_launcher.xml"
+            cp "$RES/mipmap-anydpi-v26/ic_launcher.xml" "$RES/mipmap-anydpi-v26/ic_launcher_round.xml"
+          fi
+
+      - name: Update AndroidManifest.xml (AudioEffect Auto)
+        run: |
+          python3 - << 'PY'
+          from pathlib import Path
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          data = manifest.read_text(encoding="utf-8")
+
+          perms_map = [
+              ("RECORD_AUDIO", '    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n'),
+              ("MODIFY_AUDIO_SETTINGS", '    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n'),
+              ("FOREGROUND_SERVICE", '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n'),
+              ("FOREGROUND_SERVICE_MEDIA_PLAYBACK", '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n'),
+              ("POST_NOTIFICATIONS", '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n'),
+          ]
+          missing_perms = "".join(tag for key, tag in perms_map if key not in data)
+          if missing_perms and "<application" in data:
+              data = data.replace("<application", missing_perms + "    <application", 1)
+
+          service_tag = (
+              '        <service\n'
+              '            android:name=".AudioEffectService"\n'
+              '            android:enabled="true"\n'
+              '            android:exported="false"\n'
+              '            android:foregroundServiceType="mediaPlayback" />\n'
+          )
+          if "AudioEffectService" not in data and "</application>" in data:
+              data = data.replace("</application>", service_tag + "    </application>", 1)
+
+          manifest.write_text(data, encoding="utf-8")
+          PY
+
+      - name: Write AudioEffectService.java (Foreground Host for AudioEffect)
+        run: |
+          PKG_DIR="android/app/src/main/java/com/synowski/bintoro"
+          mkdir -p "$PKG_DIR"
+          cat << 'EOF' > "$PKG_DIR/AudioEffectService.java"
+          package com.synowski.bintoro;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.os.Build;
+          import android.os.IBinder;
+
+          import androidx.annotation.Nullable;
+          import androidx.core.app.NotificationCompat;
+
+          public class AudioEffectService extends Service {
+              public static volatile boolean isRunning = false;
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  if (intent != null && "STOP".equals(intent.getAction())) {
+                      isRunning = false;
+                      try {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                              stopForeground(STOP_FOREGROUND_REMOVE);
+                          } else {
+                              stopForeground(true);
+                          }
+                      } catch (Exception ignored) {}
+                      stopSelf();
+                      return START_NOT_STICKY;
+                  }
+
+                  createNotificationChannel();
+                  Notification notification = new NotificationCompat.Builder(this, "bintoro_fx_ch")
+                          .setContentTitle("BINTORO AudioFX Aktif")
+                          .setContentText("Mode efek native berjalan")
+                          .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                          .build();
+
+                  try {
+                      if (Build.VERSION.SDK_INT >= 34) {
+                          startForeground(2, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                      } else {
+                          startForeground(2, notification);
+                      }
+                      isRunning = true;
+                  } catch (Exception e) {
+                      isRunning = false;
+                      stopSelf();
+                  }
+                  return START_STICKY;
+              }
+
+              private void createNotificationChannel() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationChannel ch = new NotificationChannel(
+                              "bintoro_fx_ch",
+                              "BINTORO AudioFX",
+                              NotificationManager.IMPORTANCE_LOW
+                      );
+                      NotificationManager nm = getSystemService(NotificationManager.class);
+                      if (nm != null) nm.createNotificationChannel(ch);
+                  }
+              }
+
+              @Override
+              public void onDestroy() {
+                  isRunning = false;
+                  super.onDestroy();
+              }
+
+              @Nullable
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+          }
+          EOF
+
+      - name: Write BintoroAudioFxPlugin.java (DynamicsProcessing + Equalizer + Visualizer RTA)
+        run: |
+          PKG_DIR="android/app/src/main/java/com/synowski/bintoro"
+          mkdir -p "$PKG_DIR"
+          cat << 'EOF' > "$PKG_DIR/BintoroAudioFxPlugin.java"
+          package com.synowski.bintoro;
+
+          import android.content.Context;
+          import android.content.Intent;
+          import android.media.audiofx.DynamicsProcessing;
+          import android.media.audiofx.Equalizer;
+          import android.media.audiofx.Visualizer;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.Looper;
+
+          import androidx.core.content.ContextCompat;
+
+          import com.getcapacitor.JSArray;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          @CapacitorPlugin(name = "BintoroAudioFx")
+          public class BintoroAudioFxPlugin extends Plugin {
+              private static final int PRIORITY = 100;
+              private static final int RTA_BANDS = 32;
+              private Equalizer equalizer;
+              private DynamicsProcessing dynProc;
+              private Visualizer visualizer;
+              private int currentSessionId = 0;
+              private boolean fxEnabled = false;
+              private final Handler rtaHandler = new Handler(Looper.getMainLooper());
+              private Runnable rtaRunnable;
+
+              @PluginMethod
+              public void attachSession(PluginCall call) {
+                  int sessionId = call.getInt("sessionId", 0);
+                  releaseEffects();
+                  currentSessionId = sessionId;
+
+                  boolean eqOk = false;
+                  boolean dpOk = false;
+                  boolean vizOk = false;
+
+                  try {
+                      equalizer = new Equalizer(PRIORITY, sessionId);
+                      equalizer.setEnabled(true);
+                      eqOk = true;
+                  } catch (Throwable ignored) {
+                      equalizer = null;
+                  }
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                      try {
+                          DynamicsProcessing.Config.Builder cfgBuilder =
+                                  new DynamicsProcessing.Config.Builder(
+                                          DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                                          1,
+                                          true, 10,
+                                          true, 10,
+                                          true, 10,
+                                          true
+                                  );
+                          dynProc = new DynamicsProcessing(PRIORITY, sessionId, cfgBuilder.build());
+                          dynProc.setEnabled(true);
+                          dpOk = true;
+                      } catch (Throwable ignored) {
+                          dynProc = null;
+                      }
+                  }
+
+                  vizOk = initVisualizer(sessionId);
+
+                  fxEnabled = eqOk || dpOk || vizOk;
+                  if (fxEnabled) {
+                      startFxServiceSafe();
+                  }
+
+                  JSObject res = new JSObject();
+                  res.put("status", fxEnabled ? "attached" : "fallback");
+                  res.put("sessionId", sessionId);
+                  res.put("equalizer", eqOk);
+                  res.put("dynamicsProcessing", dpOk);
+                  res.put("visualizer", vizOk);
+                  res.put("bands", equalizer != null ? equalizer.getNumberOfBands() : 0);
+                  call.resolve(res);
+              }
+
+              @PluginMethod
+              public void setEnabled(PluginCall call) {
+                  boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
+                  fxEnabled = enabled;
+                  try { if (equalizer != null) equalizer.setEnabled(enabled); } catch (Throwable ignored) {}
+                  try { if (dynProc != null) dynProc.setEnabled(enabled); } catch (Throwable ignored) {}
+                  try { if (visualizer != null) visualizer.setEnabled(enabled); } catch (Throwable ignored) {}
+                  if (enabled) {
+                      startRtaLoop();
+                  } else {
+                      stopRtaLoop();
+                      stopFxServiceSafe();
+                  }
+                  JSObject res = new JSObject();
+                  res.put("enabled", enabled);
+                  call.resolve(res);
+              }
+
+              @PluginMethod
+              public void applyEqBands(PluginCall call) {
+                  JSArray gains = call.getArray("gainsDb");
+                  if (gains == null) {
+                      call.resolve(new JSObject().put("status", "skipped"));
+                      return;
+                  }
+                  try {
+                      if (equalizer != null) {
+                          short numBands = equalizer.getNumberOfBands();
+                          short[] range = equalizer.getBandLevelRange();
+                          short minMb = range[0];
+                          short maxMb = range[1];
+                          for (int i = 0; i < numBands; i++) {
+                              int srcIdx = Math.min(gains.length() - 1, (int) ((i / (float) Math.max(1, numBands)) * gains.length()));
+                              double db = gains.optDouble(srcIdx, 0.0);
+                              short mb = (short) Math.max(minMb, Math.min(maxMb, Math.round(db * 100.0)));
+                              equalizer.setBandLevel((short) i, mb);
+                          }
+                      }
+                  } catch (Throwable ignored) {}
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynProc != null) {
+                      try {
+                          DynamicsProcessing.Eq eq = dynProc.getPostEqByChannelIndex(0);
+                          if (eq != null) {
+                              int count = Math.min(eq.getBandCount(), gains.length());
+                              for (int b = 0; b < count; b++) {
+                                  DynamicsProcessing.EqBand band = eq.getBand(b);
+                                  band.setGain((float) gains.optDouble(b, 0.0));
+                              }
+                              dynProc.setPostEqByChannelIndex(0, eq);
+                          }
+                      } catch (Throwable ignored) {}
+                  }
+
+                  JSObject res = new JSObject();
+                  res.put("status", "applied");
+                  res.put("sessionId", currentSessionId);
+                  call.resolve(res);
+              }
+
+              @PluginMethod
+              public void setMasterGain(PluginCall call) {
+                  double gainDb = call.getDouble("gainDb", 0.0);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynProc != null) {
+                      try { dynProc.setInputGainAllChannelsTo((float) gainDb); } catch (Throwable ignored) {}
+                  }
+                  JSObject res = new JSObject();
+                  res.put("gainDb", gainDb);
+                  call.resolve(res);
+              }
+
+              @PluginMethod
+              public void release(PluginCall call) {
+                  releaseEffects();
+                  stopFxServiceSafe();
+                  call.resolve(new JSObject().put("status", "released"));
+              }
+
+              private boolean initVisualizer(int sessionId) {
+                  try {
+                      visualizer = new Visualizer(sessionId);
+                      int[] range = Visualizer.getCaptureSizeRange();
+                      int capSize = range.length > 1 ? Math.min(1024, range[1]) : 512;
+                      visualizer.setCaptureSize(capSize);
+                      visualizer.setEnabled(true);
+                      startRtaLoop();
+                      return true;
+                  } catch (Throwable ignored) {
+                      visualizer = null;
+                      return false;
+                  }
+              }
+
+              private void startRtaLoop() {
+                  stopRtaLoop();
+                  if (visualizer == null) return;
+                  rtaRunnable = new Runnable() {
+                      @Override
+                      public void run() {
+                          if (!fxEnabled || visualizer == null) return;
+                          try {
+                              byte[] fft = new byte[visualizer.getCaptureSize()];
+                              int status = visualizer.getFft(fft);
+                              if (status == Visualizer.SUCCESS && fft.length >= 4) {
+                                  double[] binsDb = compute32BandDb(fft);
+                                  emitNativeRta(binsDb);
+                              }
+                          } catch (Throwable ignored) {}
+                          rtaHandler.postDelayed(this, 70);
+                      }
+                  };
+                  rtaHandler.postDelayed(rtaRunnable, 70);
+              }
+
+              private void stopRtaLoop() {
+                  if (rtaRunnable != null) {
+                      rtaHandler.removeCallbacks(rtaRunnable);
+                      rtaRunnable = null;
+                  }
+              }
+
+              private double[] compute32BandDb(byte[] fft) {
+                  double[] out = new double[RTA_BANDS];
+                  int half = fft.length / 2;
+                  for (int i = 0; i < RTA_BANDS; i++) {
+                      int start = Math.max(1, (int) (Math.pow(i / (double) RTA_BANDS, 2.0) * (half - 1)));
+                      int end = Math.max(start + 1, (int) (Math.pow((i + 1) / (double) RTA_BANDS, 2.0) * half));
+                      double peakMag = 0.0;
+                      for (int b = start; b < end && b + 1 < fft.length; b += 2) {
+                          double re = fft[b];
+                          double im = fft[b + 1];
+                          double mag = Math.hypot(re, im);
+                          if (mag > peakMag) peakMag = mag;
+                      }
+                      double norm = Math.min(1.0, peakMag / 128.0);
+                      double db = norm <= 0.0001 ? -95.0 : Math.max(-95.0, Math.min(-5.0, -95.0 + norm * 90.0));
+                      out[i] = db;
+                  }
+                  return out;
+              }
+
+              private void emitNativeRta(double[] binsDb) {
+                  try {
+                      JSONArray arr = new JSONArray();
+                      for (double v : binsDb) arr.put(v);
+                      JSONObject detail = new JSONObject();
+                      detail.put("bins", arr);
+                      getBridge().triggerWindowJSEvent("bintoro:native-rta", detail.toString());
+                  } catch (Throwable ignored) {}
+              }
+
+              private void startFxServiceSafe() {
+                  Context ctx = getContext();
+                  if (ctx == null) return;
+                  try {
+                      Intent i = new Intent(ctx, AudioEffectService.class);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          ContextCompat.startForegroundService(ctx, i);
+                      } else {
+                          ctx.startService(i);
+                      }
+                  } catch (Throwable ignored) {}
+              }
+
+              private void stopFxServiceSafe() {
+                  Context ctx = getContext();
+                  if (ctx == null) return;
+                  try {
+                      Intent i = new Intent(ctx, AudioEffectService.class);
+                      i.setAction("STOP");
+                      ctx.startService(i);
+                  } catch (Throwable ignored) {}
+              }
+
+              private void releaseEffects() {
+                  fxEnabled = false;
+                  stopRtaLoop();
+                  if (visualizer != null) {
+                      try { visualizer.setEnabled(false); visualizer.release(); } catch (Throwable ignored) {}
+                      visualizer = null;
+                  }
+                  if (equalizer != null) {
+                      try { equalizer.release(); } catch (Throwable ignored) {}
+                      equalizer = null;
+                  }
+                  if (dynProc != null) {
+                      try { dynProc.release(); } catch (Throwable ignored) {}
+                      dynProc = null;
+                  }
+              }
+
+              @Override
+              protected void handleOnDestroy() {
+                  releaseEffects();
+                  stopFxServiceSafe();
+                  super.handleOnDestroy();
+              }
+          }
+          EOF
+
+      - name: Write BintoroAudioCapturePlugin.java (Auto Audio Mode - No MediaProjection)
+        run: |
+          PKG_DIR="android/app/src/main/java/com/synowski/bintoro"
+          mkdir -p "$PKG_DIR"
+          cat << 'EOF' > "$PKG_DIR/BintoroAudioCapturePlugin.java"
+          package com.synowski.bintoro;
+
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          @CapacitorPlugin(name = "BintoroAudioCapture")
+          public class BintoroAudioCapturePlugin extends Plugin {
+              private volatile boolean active = false;
+
+              @PluginMethod
+              public void startSystemLoopback(PluginCall call) {
+                  active = true;
+                  notifyListeners("captureStarted", new JSObject().put("sampleRate", 48000).put("mode", "auto_internal"));
+                  JSObject res = new JSObject();
+                  res.put("status", "started");
+                  res.put("mode", "auto_internal");
+                  call.resolve(res);
+              }
+
+              @PluginMethod
+              public void stopSystemLoopback(PluginCall call) {
+                  active = false;
+                  notifyListeners("captureStopped", new JSObject().put("reason", "user_stop"));
+                  call.resolve(new JSObject().put("status", "stopped"));
+              }
+
+              @Override
+              protected void handleOnDestroy() {
+                  if (active) {
+                      active = false;
+                      notifyListeners("captureStopped", new JSObject().put("reason", "destroy"));
+                  }
+                  super.handleOnDestroy();
+              }
+          }
+          EOF
+
+      - name: Write MainActivity.java (Register Plugins + WebView Zoom)
+        run: |
+          PKG_DIR="android/app/src/main/java/com/synowski/bintoro"
+          mkdir -p "$PKG_DIR"
+          rm -f "$PKG_DIR/MainActivity.kt"
+          cat << 'EOF' > "$PKG_DIR/MainActivity.java"
+          package com.synowski.bintoro;
+
+          import android.os.Bundle;
+          import android.webkit.WebSettings;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(BintoroAudioFxPlugin.class);
+                  registerPlugin(BintoroAudioCapturePlugin.class);
+                  super.onCreate(savedInstanceState);
+
+                  if (getBridge() != null && getBridge().getWebView() != null) {
+                      WebSettings settings = getBridge().getWebView().getSettings();
+                      settings.setSupportZoom(true);
+                      settings.setBuiltInZoomControls(true);
+                      settings.setDisplayZoomControls(false);
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Rename Debug APK
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/BINTORO.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BINTORO
+          path: android/app/build/outputs/apk/debug/BINTORO.apk
+```[cite: 2]
