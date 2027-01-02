@@ -875,45 +875,55 @@ async function ensureNativeAudioPermission(fx) {
   }
 
   function setEnginePowerState(on) {
-    engineRunning = Boolean(on);
-    const btn = el("engineBtn");
-    if (btn) {
-      btn.disabled = false;
-      btn.style.pointerEvents = "auto";
-      btn.dataset.active = engineRunning ? "1" : "0";
-      btn.setAttribute("aria-pressed", engineRunning ? "true" : "false");
+  engineRunning = Boolean(on);
+  const btn = el("engineBtn");
 
-      btn.classList.toggle("on", engineRunning);
-      btn.classList.toggle("active", engineRunning);
-      btn.classList.toggle("is-on", engineRunning);
-      btn.classList.toggle("active-green", engineRunning);
-      btn.classList.toggle("off", !engineRunning);
-      btn.classList.toggle("is-off", !engineRunning);
+  if (btn) {
+    btn.disabled = false;
+    btn.style.pointerEvents = "auto";
+    btn.dataset.active = engineRunning ? "1" : "0";
+    btn.setAttribute("aria-pressed", engineRunning ? "true" : "false");
+    btn.classList.toggle("on", engineRunning);
+    btn.classList.toggle("active", engineRunning);
+    btn.classList.toggle("is-on", engineRunning);
+    btn.classList.toggle("active-green", engineRunning);
+    btn.classList.toggle("off", !engineRunning);
+    btn.classList.toggle("is-off", !engineRunning);
 
-      if (engineRunning) {
-        btn.style.removeProperty("background-color");
-        btn.style.removeProperty("box-shadow");
-        btn.style.removeProperty("color");
-        btn.style.removeProperty("border-color");
-      } else {
-        btn.style.setProperty("background-color", "#1f2937", "important");
-        btn.style.setProperty("box-shadow", "none", "important");
-        btn.style.setProperty("color", "#9ca3af", "important");
-        btn.style.setProperty("border-color", "#374151", "important");
-      }
-    }
-    if (!engineRunning) {
-      stopNativeVisualizerRta();
-      peakHoldBins.fill(-100);
-      smoothRtaBins.fill(-95);
-      lastOutDb = -100;
-      updateLedBar("inLedSegments", -100);
-      updateLedBar("outLedSegments", -100);
-      updateLogoRhythmLeds(-100);
-      drawEqAndRta();
-      drawLogoRta();
-    }
+    btn.style.removeProperty("background-color");
+    btn.style.removeProperty("box-shadow");
+    btn.style.removeProperty("color");
+    btn.style.removeProperty("border-color");
   }
+
+  if (!engineRunning) {
+    stopNativeVisualizerRta();
+    peakHoldBins.fill(-100);
+    smoothRtaBins.fill(-95);
+    lastOutDb = -100;
+    updateLedBar("inLedSegments", -100);
+    updateLedBar("outLedSegments", -100);
+    updateLogoRhythmLeds(-100);
+    drawEqAndRta();
+    drawLogoRta();
+
+    window.dispatchEvent(
+      new CustomEvent("bintoro:mix-rta", {
+        detail: {
+          binsDb: new Float32Array(32).fill(-120),
+          sampleRate: audioCtx?.sampleRate || 48000,
+          source: "idle",
+        },
+      })
+    );
+  }
+
+  window.dispatchEvent(
+    new CustomEvent("bintoro:engine-state", {
+      detail: { enabled: engineRunning, active: engineRunning },
+    })
+  );
+}
 
   async function ensureAudioEngine() {
     if (!audioCtx) {
