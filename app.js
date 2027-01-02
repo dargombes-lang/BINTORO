@@ -1629,6 +1629,46 @@ function renderPresetShareList() {
         if (el("presetSelect")) el("presetSelect").value = `custom:${name}`;
       };
     }
+    if (el("sharePresetBtn")) {
+  el("sharePresetBtn").onclick = () => {
+    const selVal = el("presetSelect")?.value || "";
+    const nameInput = el("customPresetName");
+    const presetName = selVal.startsWith("custom:")
+      ? selVal.slice("custom:".length)
+      : (nameInput?.value.trim() || selVal || "Current");
+    const saved = getAllSavedPresets();
+    const presetObj = saved[presetName] || {
+      bands: JSON.parse(JSON.stringify(bands)),
+      hpf: hpfFreq,
+      lpf: lpfFreq,
+      sub: {
+        on: subBoostOn,
+        phaseInv: subPhaseInverted,
+        freq: subFreq,
+        boost: subBoostDb,
+        lpf: subLpfFreq,
+        punch: subPunchDb,
+      },
+      masterPeq: JSON.parse(JSON.stringify(masterPeqBands)),
+    };
+    shareBintoroPreset(presetName, presetObj);
+  };
+}
+
+if (el("importPresetBtn")) {
+  el("importPresetBtn").onclick = () => {
+    const raw = window.prompt("Tempel kode BINTORO_PRESET:... di sini:");
+    const parsed = decodeBintoroPreset(raw);
+    if (!parsed) return;
+    const saved = getAllSavedPresets();
+    const name = parsed.name || "Imported Preset";
+    saved[name] = parsed.data;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+    loadCustomPresetsDropdown();
+    if (el("presetSelect")) el("presetSelect").value = `custom:${name}`;
+    applyPreset(`custom:${name}`);
+  };
+}
   }
 
   function initApp() {
