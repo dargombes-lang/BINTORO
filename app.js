@@ -28,23 +28,18 @@
     "eq32_custom_presets",
   ];
 
-  // Auto Phone Routing (No-Mic + Auto OS Output)
-  const ANDROID_AUTO_INPUT = "android-system-loopback";
-  const ANDROID_AUTO_OUTPUT = "android-auto-os";
-  const HARDWIRED_INPUT_MODE = "auto-phone";
-  const HARDWIRED_CHANNEL_MODE = "stereo";
-
   let audioCtx = null;
   let engineRunning = false;
-  let currentStream = null;
-  let sourceNode = null;
   let testOsc = null;
   let testGain = null;
   let testRunning = false;
-  let isSyncingAutoAudio = false;
   let meterLoopStarted = false;
 
-  // DSP Nodes
+  // Native BintoroAudioFx state
+  let nativeFxAttached = false;
+  let nativeFxTimer = null;
+
+  // Web Audio DSP Nodes (untuk Test Tone & visualisasi web)
   let preGainNode = null;
   let micSumNode = null;
   let gateGainNode = null;
@@ -70,7 +65,6 @@
   let inAnalyser = null;
   let outAnalyser = null;
   let rtaAnalyser = null;
-  let outputAudioEl = null;
 
   // Parameter State
   let selectedBand = 15;
@@ -144,25 +138,13 @@
   let dynamicFbqOffsets = new Float32Array(32).fill(0);
   let lastFbqCheckMs = 0;
 
-  // Native Loopback PCM Bridge State
-  let nativePcmWorkletNode = null;
-  let nativePcmScriptNode = null;
-  let nativeWorkletReady = false;
-  let nativeListeners = [];
-  let nativeBridgeReady = false;
-  let nativeChunkCount = 0;
-  let nativeByteCount = 0;
-  let lastNativeChunkAt = 0;
-  const NATIVE_RING_CAP = 96000;
-  const nativeRingL = new Float32Array(NATIVE_RING_CAP);
-  const nativeRingR = new Float32Array(NATIVE_RING_CAP);
-  let nativeWriteIdx = 0;
-  let nativeReadIdx = 0;
-  let hardwiredWindowListenersBound = false;
-
   const dbToLinear = (db) => Math.pow(10, db / 20);
   const linearToDb = (lin) => (lin <= 0.00001 ? -100 : 20 * Math.log10(lin));
   const clamp = (val, min, max) => Math.min(max, Math.max(min, val));
+
+  function getNativeFxPlugin() {
+    return window.Capacitor?.Plugins?.BintoroAudioFx || null;
+  }
 
   function updateAutoPhoneStatus(detail = "") {
     const statusEl = el("routingStatus");
@@ -170,126 +152,82 @@
     const state = engineRunning ? "AUTO DSP ON" : "AUTO STANDBY";
     statusEl.textContent = detail
       ? `${state} — ${detail}`
-      : `${state} — In: HP Loopback (Mic OFF) | Out: Auto Speaker/Headset`;
+      : `${state} — Native AudioFX (Global Output)`;
   }
 
-  function updateLoopbackDiagStatus(prefix) {
-    const secAgo = lastNativeChunkAt ? ((performance.now() - lastNativeChunkAt) / 1000).toFixed(1) : "-";
-    const mode = nativePcmWorkletNode ? "worklet" : nativePcmScriptNode ? "script" : "none";
-    updateAutoPhoneStatus(`${prefix} [${mode} | chunks:${nativeChunkCount} | ${nativeByteCount}B | ${secAgo}s]`);
+  function getEffectiveGainsDb() {
+    return bands.map((b, idx) => {
+      if (eqBypassed || b.muted) return 0;
+      const dynOffset = fbqEnabled ? dynamicFbqOffsets[idx] : 0;
+      let g = clamp(b.gain + dynOffset, -eqRange, eqRange);
+
+      // Gabungkan karakter Sub Boost ke band bass bawah (< 110 Hz) untuk AudioFX native
+      if (subBoostOn && b.freq <= subLpfFreq) {
+        g += subBoostDb * 0.4;
+      }
+      return Number(clamp(g, -15, 15).toFixed(2));
+    });
   }
 
-  function lockHardwiredRoutingState() {
-    const setVal = (id, val) => {
-      const node = el(id);
-      if (!node) return;
-      if (node.value !== val) node.value = val;
-      if (node.tagName === "BUTTON" || node.tagName === "SELECT") {
-        node.setAttribute("tabindex", "-1");
-        node.setAttribute("aria-hidden", "true");
-      }
-    };
-    setVal("inputSelect", HARDWIRED_INPUT_MODE);
-    setVal("inputModeSelect", HARDWIRED_CHANNEL_MODE);
-    setVal("outputSelect", "default");
-    setVal("outChannelMode", "stereo");
-  }
-
-  function installAndroidNoMicGuard() {
-    const md = navigator.mediaDevices;
-    if (!md || typeof md.getUserMedia !== "function") return;
-    if (md.getUserMedia.__bintoroNoMicGuarded) return;
-    const orig = md.getUserMedia.bind(md);
-    const guarded = async (constraints = {}) => {
-      if (constraints && constraints.audio) {
-        throw new DOMException("Mic HP dinonaktifkan (Auto Phone Mode).", "NotAllowedError");
-      }
-      return orig(constraints);
-    };
-    guarded.__bintoroNoMicGuarded = true;
-    md.getUserMedia = guarded;
-  }
-
-  async function releaseOutputDeviceLock() {
-    const mediaNodes = document.querySelectorAll("audio, video");
-    for (const node of mediaNodes) {
-      if (typeof node.setSinkId === "function") {
-        try {
-          await node.setSinkId("");
-        } catch (_) {}
-      }
-    }
-  }
-
-  async function bindAutoPhoneAudio(triggerNative = false) {
-    if (isSyncingAutoAudio) return;
-    isSyncingAutoAudio = true;
-    try {
-      lockHardwiredRoutingState();
-      await releaseOutputDeviceLock();
-
-      if (currentStream) {
-        currentStream.getTracks().forEach((t) => t.stop());
-        currentStream = null;
-      }
-      if (sourceNode) {
-        try {
-          sourceNode.disconnect();
-        } catch (_) {}
-        sourceNode = null;
-      }
-
-      if (audioCtx && channelMerger) {
-        try {
-          channelMerger.disconnect(audioCtx.destination);
-        } catch (_) {}
-        channelMerger.connect(audioCtx.destination);
-      }
-      if (outputAudioEl) outputAudioEl.muted = true;
-
-      const nativeBridge = window.Capacitor?.Plugins?.BintoroAudioCapture;
-      if (triggerNative && nativeBridge && typeof nativeBridge.startSystemLoopback === "function") {
-        try {
-          const res = await nativeBridge.startSystemLoopback({
-            mode: ANDROID_AUTO_INPUT,
-            outputMode: ANDROID_AUTO_OUTPUT,
-            excludeMic: true,
-            usage: "MEDIA",
-          });
-          const statusText = res?.status === "already_running"
-            ? "Native Loopback Sudah Berjalan"
-            : "Native Loopback Aktif (Mic OFF • Auto Out)";
-          updateAutoPhoneStatus(statusText);
-          return;
-        } catch (err) {
-          updateAutoPhoneStatus(`Loopback fallback: ${err.message}`);
-          return;
-        }
-      }
-
-      updateAutoPhoneStatus();
-    } finally {
-      isSyncingAutoAudio = false;
-    }
-  }
-
-  function resetNativeLoopbackBuffer(reason = "") {
-    nativeWriteIdx = 0;
-    nativeReadIdx = 0;
-    try {
-      nativePcmWorkletNode?.port.postMessage({ type: "reset" });
-    } catch (_) {}
-    if (reason) updateAutoPhoneStatus(reason);
-  }
-
-  async function stopNativeLoopbackSafe() {
-    const plugin = window.Capacitor?.Plugins?.BintoroAudioCapture;
-    if (plugin && typeof plugin.stopSystemLoopback === "function") {
+  function scheduleNativeFxSync() {
+    if (!nativeFxAttached) return;
+    if (nativeFxTimer) clearTimeout(nativeFxTimer);
+    nativeFxTimer = setTimeout(async () => {
+      const fx = getNativeFxPlugin();
+      if (!fx) return;
       try {
-        await plugin.stopSystemLoopback();
+        await fx.applyEqBands({ gainsDb: getEffectiveGainsDb() });
+        const effectiveMaster =
+          finalMasterMuted || finalMasterDb <= FINAL_MASTER_MIN_DB + 0.5
+            ? -60
+            : clamp(finalMasterDb + masterGainDb * 0.5, -60, 18);
+        await fx.setMasterGain({ gainDb: Number(effectiveMaster.toFixed(1)) });
       } catch (_) {}
+    }, 35);
+  }
+
+  async function attachNativeAudioFx() {
+    const fx = getNativeFxPlugin();
+    if (!fx) {
+      nativeFxAttached = false;
+      updateAutoPhoneStatus("Mode Browser / Web Audio DSP");
+      return false;
     }
-    resetNativeLoopbackBuffer("");
+    try {
+      const res = await fx.attachSession({ sessionId: 0 });
+      nativeFxAttached = res?.status === "attached";
+      await fx.setEnabled({ enabled: true });
+      await fx.applyEqBands({ gainsDb: getEffectiveGainsDb() });
+      const effectiveMaster =
+        finalMasterMuted || finalMasterDb <= FINAL_MASTER_MIN_DB + 0.5
+          ? -60
+          : clamp(finalMasterDb, -60, 18);
+      await fx.setMasterGain({ gainDb: Number(effectiveMaster.toFixed(1)) });
+
+      if (nativeFxAttached) {
+        const info = [];
+        if (res.equalizer) info.push(`EQ ${res.bands || ""}b`);
+        if (res.dynamicsProcessing) info.push("DynProc");
+        updateAutoPhoneStatus(`Native AudioFX Aktif (${info.join(" + ")})`);
+      } else {
+        updateAutoPhoneStatus("Native AudioFX fallback (perangkat membatasi session 0)");
+      }
+      return nativeFxAttached;
+    } catch (err) {
+      nativeFxAttached = false;
+      updateAutoPhoneStatus(`AudioFX error: ${err?.message || err}`);
+      return false;
+    }
+  }
+
+  async function releaseNativeAudioFx() {
+    const fx = getNativeFxPlugin();
+    nativeFxAttached = false;
+    if (!fx) return;
+    try {
+      await fx.setEnabled({ enabled: false });
+      await fx.release();
+    } catch (_) {}
   }
 
   function makeSoftSatCurve(driveDb = 2.0, samples = 2048) {
@@ -320,15 +258,17 @@
   }
 
   function updateFinalMasterDsp() {
-    if (!audioCtx || !finalMasterGainNode) return;
-    const now = audioCtx.currentTime;
-    const isPolLeft = finalMasterDb <= FINAL_MASTER_MIN_DB + 0.5;
-    finalMasterGainNode.gain.cancelScheduledValues(now);
-    if (finalMasterMuted || isPolLeft) {
-      finalMasterGainNode.gain.setValueAtTime(0, now);
-    } else {
-      finalMasterGainNode.gain.setTargetAtTime(dbToLinear(finalMasterDb), now, 0.004);
+    if (audioCtx && finalMasterGainNode) {
+      const now = audioCtx.currentTime;
+      const isPolLeft = finalMasterDb <= FINAL_MASTER_MIN_DB + 0.5;
+      finalMasterGainNode.gain.cancelScheduledValues(now);
+      if (finalMasterMuted || isPolLeft) {
+        finalMasterGainNode.gain.setValueAtTime(0, now);
+      } else {
+        finalMasterGainNode.gain.setTargetAtTime(dbToLinear(finalMasterDb), now, 0.004);
+      }
     }
+    scheduleNativeFxSync();
   }
 
   function syncFinalMasterLabel() {
@@ -578,6 +518,7 @@
     applySingleBandDSP(idx);
     syncSingleFaderUI(idx);
     drawEqAndRta();
+    scheduleNativeFxSync();
   }
 
   function setBandBandwidthQ(idx, newQ) {
@@ -650,6 +591,7 @@
         syncSingleFaderUI(idx);
         applySingleBandDSP(idx);
         drawEqAndRta();
+        scheduleNativeFxSync();
       });
       gainWrap.appendChild(gainKnob);
       gainWrap.appendChild(gainVal);
@@ -906,11 +848,9 @@
       drawEqAndRta();
       drawLogoRta();
     }
-    updateAutoPhoneStatus(engineRunning ? "DSP Aktif" : "Standby (OFF)");
   }
 
   async function ensureAudioEngine() {
-    installAndroidNoMicGuard();
     if (!audioCtx) {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       audioCtx = new AudioContextClass({ sampleRate: 48000, latencyHint: 0.005 });
@@ -922,7 +862,6 @@
     }
     if (audioCtx.state === "suspended") await audioCtx.resume();
     setEnginePowerState(true);
-    await bindAutoPhoneAudio(false);
   }
 
   function buildDspGraph() {
@@ -1024,63 +963,66 @@
   }
 
   function applySingleBandDSP(idx) {
-    if (!audioCtx || !eqFilters[idx]) return;
-    const now = audioCtx.currentTime;
-    const band = bands[idx];
-    const fineFactor = 1 + fineTrimPct / 100;
-    const baseQ = clamp(band.q ?? BAND_Q_DEFAULT, BAND_Q_MIN, BAND_Q_MAX);
-    const gainMag = Math.abs(band.gain);
-    const propFactor = gainMag < 2.0 ? 0.72 : gainMag < 5.0 ? 0.9 : 1.0;
-    const effectiveQ = clamp(baseQ * propFactor, BAND_Q_MIN, BAND_Q_MAX);
-    const isZeroGain = !band.muted && gainMag < 0.05;
-    const dynOffset = fbqEnabled ? dynamicFbqOffsets[idx] : 0;
-    const active = !eqBypassed && !band.muted && !isZeroGain;
-    const targetGain = active ? clamp(band.gain + dynOffset, -eqRange, eqRange) : 0;
-    eqFilters[idx].frequency.setTargetAtTime(clamp(band.freq * fineFactor, 12, 22000), now, 0.015);
-    eqFilters[idx].Q.setTargetAtTime(effectiveQ, now, 0.015);
-    eqFilters[idx].gain.setTargetAtTime(targetGain, now, 0.012);
+    if (audioCtx && eqFilters[idx]) {
+      const now = audioCtx.currentTime;
+      const band = bands[idx];
+      const fineFactor = 1 + fineTrimPct / 100;
+      const baseQ = clamp(band.q ?? BAND_Q_DEFAULT, BAND_Q_MIN, BAND_Q_MAX);
+      const gainMag = Math.abs(band.gain);
+      const propFactor = gainMag < 2.0 ? 0.72 : gainMag < 5.0 ? 0.9 : 1.0;
+      const effectiveQ = clamp(baseQ * propFactor, BAND_Q_MIN, BAND_Q_MAX);
+      const isZeroGain = !band.muted && gainMag < 0.05;
+      const dynOffset = fbqEnabled ? dynamicFbqOffsets[idx] : 0;
+      const active = !eqBypassed && !band.muted && !isZeroGain;
+      const targetGain = active ? clamp(band.gain + dynOffset, -eqRange, eqRange) : 0;
+      eqFilters[idx].frequency.setTargetAtTime(clamp(band.freq * fineFactor, 12, 22000), now, 0.015);
+      eqFilters[idx].Q.setTargetAtTime(effectiveQ, now, 0.015);
+      eqFilters[idx].gain.setTargetAtTime(targetGain, now, 0.012);
+    }
   }
 
   function applyAllFiltersToDSP() {
-    if (!audioCtx) return;
-    const now = audioCtx.currentTime;
-    preGainNode?.gain.setTargetAtTime(dbToLinear(preGainDb), now, 0.015);
-    hpfNode?.frequency.setTargetAtTime(hpfFreq, now, 0.015);
-    lpfNode?.frequency.setTargetAtTime(lpfFreq, now, 0.015);
-    bands.forEach((_, idx) => applySingleBandDSP(idx));
-    if (subLowShelfNode && subLpfNode && subSubGainNode) {
-      subLowShelfNode.frequency.setTargetAtTime(subFreq, now, 0.015);
-      subLowShelfNode.gain.setTargetAtTime(subBoostOn ? subBoostDb : 0, now, 0.015);
-      subLpfNode.frequency.setTargetAtTime(subLpfFreq, now, 0.015);
-      const subPol = subPhaseInverted ? -1 : 1;
-      subSubGainNode.gain.setTargetAtTime(subBoostOn ? dbToLinear(subPunchDb) * subPol : 0, now, 0.015);
+    if (audioCtx) {
+      const now = audioCtx.currentTime;
+      preGainNode?.gain.setTargetAtTime(dbToLinear(preGainDb), now, 0.015);
+      hpfNode?.frequency.setTargetAtTime(hpfFreq, now, 0.015);
+      lpfNode?.frequency.setTargetAtTime(lpfFreq, now, 0.015);
+      bands.forEach((_, idx) => applySingleBandDSP(idx));
+      if (subLowShelfNode && subLpfNode && subSubGainNode) {
+        subLowShelfNode.frequency.setTargetAtTime(subFreq, now, 0.015);
+        subLowShelfNode.gain.setTargetAtTime(subBoostOn ? subBoostDb : 0, now, 0.015);
+        subLpfNode.frequency.setTargetAtTime(subLpfFreq, now, 0.015);
+        const subPol = subPhaseInverted ? -1 : 1;
+        subSubGainNode.gain.setTargetAtTime(subBoostOn ? dbToLinear(subPunchDb) * subPol : 0, now, 0.015);
+      }
+      if (masterPeqNodes.length === 4) {
+        masterPeqNodes.forEach((node, idx) => {
+          const b = masterPeqBands[idx];
+          node.frequency.setTargetAtTime(b.freq, now, 0.015);
+          node.Q.setTargetAtTime(b.q, now, 0.015);
+          node.gain.setTargetAtTime(masterPeqOn ? b.gain : 0, now, 0.015);
+        });
+      }
+      autoTrimNode?.gain.setTargetAtTime(dbToLinear(computeAutoTrimDb()), now, 0.025);
+      if (compNode) {
+        compNode.threshold.setTargetAtTime(compEnabled ? compThreshDb : 0, now, 0.015);
+        compNode.ratio.setTargetAtTime(compEnabled ? compRatioVal : 1, now, 0.015);
+        compNode.attack.setTargetAtTime(compAttackMs / 1000, now, 0.015);
+      }
+      makeupGainNode?.gain.setTargetAtTime(compEnabled ? dbToLinear(compMakeupDb) : 1, now, 0.015);
+      if (satShaperNode && satTrimNode) {
+        satShaperNode.curve = satEnabled ? makeSoftSatCurve(satDriveDb) : null;
+        satTrimNode.gain.setTargetAtTime(satEnabled ? 1 / dbToLinear(satDriveDb * 0.45) : 1, now, 0.02);
+      }
+      if (limiterNode) {
+        limiterNode.threshold.setTargetAtTime(limiterEnabled ? -1.0 : 0, now, 0.015);
+        limiterNode.ratio.setTargetAtTime(limiterEnabled ? 20 : 1, now, 0.015);
+      }
+      phaseNode?.gain.setTargetAtTime(phaseInverted ? -1 : 1, now, 0.015);
+      masterGainNode?.gain.setTargetAtTime(dbToLinear(masterGainDb), now, 0.015);
+      updateFinalMasterDsp();
     }
-    if (masterPeqNodes.length === 4) {
-      masterPeqNodes.forEach((node, idx) => {
-        const b = masterPeqBands[idx];
-        node.frequency.setTargetAtTime(b.freq, now, 0.015);
-        node.Q.setTargetAtTime(b.q, now, 0.015);
-        node.gain.setTargetAtTime(masterPeqOn ? b.gain : 0, now, 0.015);
-      });
-    }
-    autoTrimNode?.gain.setTargetAtTime(dbToLinear(computeAutoTrimDb()), now, 0.025);
-    if (compNode) {
-      compNode.threshold.setTargetAtTime(compEnabled ? compThreshDb : 0, now, 0.015);
-      compNode.ratio.setTargetAtTime(compEnabled ? compRatioVal : 1, now, 0.015);
-      compNode.attack.setTargetAtTime(compAttackMs / 1000, now, 0.015);
-    }
-    makeupGainNode?.gain.setTargetAtTime(compEnabled ? dbToLinear(compMakeupDb) : 1, now, 0.015);
-    if (satShaperNode && satTrimNode) {
-      satShaperNode.curve = satEnabled ? makeSoftSatCurve(satDriveDb) : null;
-      satTrimNode.gain.setTargetAtTime(satEnabled ? 1 / dbToLinear(satDriveDb * 0.45) : 1, now, 0.02);
-    }
-    if (limiterNode) {
-      limiterNode.threshold.setTargetAtTime(limiterEnabled ? -1.0 : 0, now, 0.015);
-      limiterNode.ratio.setTargetAtTime(limiterEnabled ? 20 : 1, now, 0.015);
-    }
-    phaseNode?.gain.setTargetAtTime(phaseInverted ? -1 : 1, now, 0.015);
-    masterGainNode?.gain.setTargetAtTime(dbToLinear(masterGainDb), now, 0.015);
-    updateFinalMasterDsp();
+    scheduleNativeFxSync();
   }
 
   function applyOutputChannelMode() {
@@ -1234,7 +1176,6 @@
       }
     }
 
-    // Kurva EQ
     ctx.beginPath();
     bands.forEach((b, idx) => {
       const x = freqToX(b.freq);
@@ -1383,19 +1324,14 @@
         if (audioCtx && audioCtx.state === "running") {
           try { await audioCtx.suspend(); } catch (_) {}
         }
-        await stopNativeLoopbackSafe();
+        await releaseNativeAudioFx();
         setEnginePowerState(false);
+        updateAutoPhoneStatus("Standby (OFF)");
         return;
       }
-      try {
-        await ensureNativeLoopbackBridge();
-        await startAutoLoopbackSilent();
-        setEnginePowerState(true);
-        updateFinalMasterDsp();
-      } catch (_) {
-        await ensureAudioEngine().catch(() => {});
-        setEnginePowerState(true);
-      }
+      await ensureAudioEngine();
+      await attachNativeAudioFx();
+      updateFinalMasterDsp();
     };
   }
 
@@ -1413,37 +1349,7 @@
     }
     if (el("rtaModeBtn")) el("rtaModeBtn").onclick = (e) => { e.stopPropagation(); rtaModeIndex = (rtaModeIndex + 1) % RTA_MODES.length; e.currentTarget.textContent = RTA_LABELS[rtaModeIndex]; drawEqAndRta(); };
     bindEnginePowerButton();
-    if (el("androidLoopbackBtn")) {
-      const lbBtn = el("androidLoopbackBtn");
-      lbBtn.style.display = "";
-      lbBtn.disabled = false;
-      lbBtn.onclick = async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        try {
-          await ensureAudioEngine();
-          const bridged = await ensureNativeLoopbackBridge();
-          if (!bridged) {
-            updateAutoPhoneStatus("Plugin BintoroAudioCapture belum terdeteksi di WebView");
-            return;
-          }
-          if (lbBtn.dataset.loopbackActive === "1") {
-            await stopNativeLoopbackSafe();
-            lbBtn.dataset.loopbackActive = "0";
-            lbBtn.classList.remove("active-green");
-            updateAutoPhoneStatus("Loopback dihentikan");
-            return;
-          }
-          await bindAutoPhoneAudio(true);
-          lbBtn.dataset.loopbackActive = "1";
-          lbBtn.classList.add("active-green");
-        } catch (err) {
-          lbBtn.dataset.loopbackActive = "0";
-          lbBtn.classList.remove("active-green");
-          updateAutoPhoneStatus("Loopback gagal: " + (err?.message || err));
-        }
-      };
-    }
+
     if (el("testToneBtn")) {
       el("testToneBtn").onclick = async (e) => {
         await ensureAudioEngine();
@@ -1497,163 +1403,7 @@
     }
   }
 
-  function decodeBase64Pcm16Stereo(pcmBase64) {
-    const bin = atob(pcmBase64);
-    const byteLen = bin.length;
-    if (byteLen < 4) return null;
-    const frameCount = byteLen >> 2;
-    const l = new Float32Array(frameCount);
-    const r = new Float32Array(frameCount);
-    const bytes = new Uint8Array(byteLen);
-    for (let i = 0; i < byteLen; i++) bytes[i] = bin.charCodeAt(i);
-    const view = new DataView(bytes.buffer);
-    for (let i = 0; i < frameCount; i++) {
-      const off = i * 4;
-      l[i] = view.getInt16(off, true) / 32768;
-      r[i] = view.getInt16(off + 2, true) / 32768;
-    }
-    return { l, r };
-  }
-
-  function pushNativePcm16Base64(pcmBase64) {
-    if (!pcmBase64) return;
-    const decoded = decodeBase64Pcm16Stereo(pcmBase64);
-    if (!decoded) return;
-    const { l, r } = decoded;
-    if (nativePcmWorkletNode) {
-      nativePcmWorkletNode.port.postMessage({ type: "pcm", l, r }, [l.buffer, r.buffer]);
-      return;
-    }
-    for (let i = 0; i < l.length; i++) {
-      const next = (nativeWriteIdx + 1) % NATIVE_RING_CAP;
-      if (next === nativeReadIdx) nativeReadIdx = (nativeReadIdx + 1) % NATIVE_RING_CAP;
-      nativeRingL[nativeWriteIdx] = l[i];
-      nativeRingR[nativeWriteIdx] = r[i];
-      nativeWriteIdx = next;
-    }
-  }
-
-  async function ensureNativeWorklet(targetInput) {
-    if (nativePcmWorkletNode || !audioCtx?.audioWorklet) return false;
-    if (!nativeWorkletReady) {
-      const code = `
-        class BintoroLoopbackProcessor extends AudioWorkletProcessor {
-          constructor() {
-            super();
-            this.cap = 96000;
-            this.l = new Float32Array(this.cap);
-            this.r = new Float32Array(this.cap);
-            this.w = 0; this.readPos = 0; this.avail = 0; this.primed = false;
-            this.port.onmessage = (e) => {
-              const d = e.data;
-              if (!d) return;
-              if (d.type === "reset") { this.w = 0; this.readPos = 0; this.avail = 0; this.primed = false; return; }
-              if (d.type === "pcm" && d.l && d.r) {
-                const len = Math.min(d.l.length, d.r.length);
-                for (let i = 0; i < len; i++) {
-                  this.l[this.w] = d.l[i]; this.r[this.w] = d.r[i];
-                  this.w = (this.w + 1) % this.cap;
-                  if (this.avail < this.cap) this.avail++;
-                  else this.readPos = (this.readPos + 1) % this.cap;
-                }
-              }
-            };
-          }
-          process(inputs, outputs) {
-            const out = outputs[0];
-            if (!out || out.length < 2) return true;
-            const outL = out[0]; const outR = out[1];
-            if (!this.primed && this.avail < 3600) { outL.fill(0); outR.fill(0); return true; }
-            this.primed = true;
-            for (let i = 0; i < outL.length; i++) {
-              if (this.avail > 0) {
-                outL[i] = this.l[this.readPos]; outR[i] = this.r[this.readPos];
-                this.readPos = (this.readPos + 1) % this.cap; this.avail--;
-              } else { outL[i] = 0; outR[i] = 0; }
-            }
-            return true;
-          }
-        }
-        registerProcessor("bintoro-loopback-processor", BintoroLoopbackProcessor);
-      `;
-      const blob = new Blob([code], { type: "application/javascript" });
-      const url = URL.createObjectURL(blob);
-      try {
-        await audioCtx.audioWorklet.addModule(url);
-        nativeWorkletReady = true;
-      } finally {
-        URL.revokeObjectURL(url);
-      }
-    }
-    const node = new AudioWorkletNode(audioCtx, "bintoro-loopback-processor", {
-      numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
-    });
-    node.connect(targetInput);
-    nativePcmWorkletNode = node;
-    return true;
-  }
-
-  async function ensureNativeLoopbackBridge() {
-    const plugin = window.Capacitor?.Plugins?.BintoroAudioCapture;
-    if (!plugin) return false;
-    await ensureAudioEngine();
-    const targetInput = preGainNode || micSumNode;
-    if (!targetInput || !audioCtx) return false;
-
-    if (!nativePcmWorkletNode && !nativePcmScriptNode) {
-      let workletOk = false;
-      try { workletOk = await ensureNativeWorklet(targetInput); } catch (_) { workletOk = false; }
-      if (!workletOk) {
-        const node = audioCtx.createScriptProcessor(2048, 0, 2);
-        node.onaudioprocess = (ev) => {
-          const outL = ev.outputBuffer.getChannelData(0);
-          const outR = ev.outputBuffer.getChannelData(1);
-          for (let i = 0; i < outL.length; i++) {
-            if (nativeReadIdx !== nativeWriteIdx) {
-              outL[i] = nativeRingL[nativeReadIdx]; outR[i] = nativeRingR[nativeReadIdx];
-              nativeReadIdx = (nativeReadIdx + 1) % NATIVE_RING_CAP;
-            } else { outL[i] = 0; outR[i] = 0; }
-          }
-        };
-        node.connect(targetInput);
-        nativePcmScriptNode = node;
-      }
-    }
-
-    if (nativeListeners.length === 0 && typeof plugin.addListener === "function") {
-      nativeListeners.push(await plugin.addListener("pcmChunk", (payload) => {
-        if (payload?.pcmBase64) {
-          nativeChunkCount++; nativeByteCount += payload.pcmBase64.length; lastNativeChunkAt = performance.now();
-          pushNativePcm16Base64(payload.pcmBase64);
-          if (nativeChunkCount === 1 || nativeChunkCount % 50 === 0) updateLoopbackDiagStatus("Native Loopback Aktif");
-        }
-      }));
-      nativeListeners.push(await plugin.addListener("captureStarted", () => {
-        nativeChunkCount = 0; nativeByteCount = 0; lastNativeChunkAt = 0;
-        updateAutoPhoneStatus("Native Loopback Aktif (Mic OFF • Auto Out)");
-      }));
-      nativeListeners.push(await plugin.addListener("captureStopped", (payload) => {
-        resetNativeLoopbackBuffer(`Loopback berhenti (${payload?.reason || "stopped"})`);
-      }));
-      nativeListeners.push(await plugin.addListener("captureError", (payload) => {
-        resetNativeLoopbackBuffer(`Loopback error: ${payload?.reason || "unknown"}`);
-      }));
-    }
-    nativeBridgeReady = true;
-    return true;
-  }
-
-  async function startAutoLoopbackSilent() {
-    await ensureAudioEngine();
-    const bridged = await ensureNativeLoopbackBridge();
-    if (bridged) await bindAutoPhoneAudio(true);
-    else updateAutoPhoneStatus("Plugin BintoroAudioCapture belum terdeteksi");
-  }
-
-  navigator.mediaDevices?.addEventListener("devicechange", () => bindAutoPhoneAudio(false));
-
   function initApp() {
-    installAndroidNoMicGuard();
     buildLedMeters();
     build32FaderUI();
     initAllKnobs();
@@ -1661,21 +1411,11 @@
     bindControls();
     selectBand(15);
     syncAllUI();
-    bindAutoPhoneAudio(false);
+    updateAutoPhoneStatus("Siap — tekan POWER / DSP");
     if (!meterLoopStarted) {
       meterLoopStarted = true;
       requestAnimationFrame(processMeterAndGate);
     }
-    let autoWakeArmed = true;
-    const autoOnce = async () => {
-      if (!autoWakeArmed) return;
-      autoWakeArmed = false;
-      window.removeEventListener("pointerdown", autoOnce);
-      window.removeEventListener("touchstart", autoOnce);
-      try { await ensureAudioEngine(); await ensureNativeLoopbackBridge(); } catch (_) {}
-    };
-    window.addEventListener("pointerdown", autoOnce, { passive: true });
-    window.addEventListener("touchstart", autoOnce, { passive: true });
   }
 
   window.addEventListener("bintoro:racks-mounted", () => {
@@ -1689,30 +1429,10 @@
   });
 
   document.addEventListener("visibilitychange", async () => {
-    if (document.visibilityState === "visible") {
-      lockHardwiredRoutingState();
-      if (audioCtx && engineRunning && audioCtx.state === "suspended") {
-        try { await audioCtx.resume(); } catch (_) {}
-      }
-      await ensureNativeLoopbackBridge().catch(() => {});
+    if (document.visibilityState === "visible" && audioCtx && engineRunning && audioCtx.state === "suspended") {
+      try { await audioCtx.resume(); } catch (_) {}
     }
   });
-
-  if (!hardwiredWindowListenersBound) {
-    hardwiredWindowListenersBound = true;
-    window.addEventListener("bintoro:native-pcm", (ev) => {
-      const base64 = ev?.detail?.pcmBase64 || ev?.detail?.data;
-      if (!base64) return;
-      if (audioCtx && audioCtx.state !== "running") audioCtx.resume().catch(() => {});
-      pushNativePcm16Base64(base64);
-    });
-    window.addEventListener("bintoro:capture-stopped", (ev) => {
-      resetNativeLoopbackBuffer(`Loopback berhenti (${ev?.detail?.reason || "stopped"})`);
-    });
-    window.addEventListener("bintoro:capture-error", (ev) => {
-      resetNativeLoopbackBuffer(`Loopback error: ${ev?.detail?.reason || "unknown"}`);
-    });
-  }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initApp);
   else initApp();
