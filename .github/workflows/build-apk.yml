@@ -202,6 +202,7 @@ jobs:
           cat << 'EOF' > "$PKG_DIR/BintoroAudioFxPlugin.java"
           package com.synowski.bintoro;
 
+          import android.Manifest;
           import android.content.Context;
           import android.content.Intent;
           import android.media.audiofx.DynamicsProcessing;
@@ -217,15 +218,20 @@ jobs:
           import com.getcapacitor.PluginCall;
           import com.getcapacitor.PluginMethod;
           import com.getcapacitor.annotation.CapacitorPlugin;
+          import com.getcapacitor.annotation.Permission;
+          import com.getcapacitor.annotation.PermissionCallback;
 
-          @CapacitorPlugin(name = "BintoroAudioFx")
+          @CapacitorPlugin(
+              name = "BintoroAudioFx",
+              permissions = {
+                  @Permission(alias = "audio", strings = { Manifest.permission.RECORD_AUDIO })
+              }
+          )
           public class BintoroAudioFxPlugin extends Plugin {
               private static final int PRIORITY = 100;
               private Equalizer equalizer;
               private DynamicsProcessing dynProc;
               private Visualizer visualizer;
-              private int currentSessionId = 0;
-              private boolean fxEnabled = false;
 
               @PluginMethod
               public void attachSession(PluginCall call) {
