@@ -1402,7 +1402,50 @@ document
     syncSubAndMasterPeqUI();
     drawEqAndRta();
   }
+function encodeBintoroPreset(name, presetObj) {
+  const payload = {
+    app: "BINTORO",
+    v: 1,
+    name: String(name || "Custom Preset").trim() || "Custom Preset",
+    data: presetObj,
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return "BINTORO_PRESET:" + btoa(bin);
+}
 
+function decodeBintoroPreset(rawText) {
+  if (!rawText) return null;
+  const trimmed = String(rawText).trim();
+  const match = trimmed.match(/BINTORO_PRESET:[A-Za-z0-9+/=_-]+/);
+  const token = match ? match[0] : trimmed;
+  if (!token.startsWith("BINTORO_PRESET:")) return null;
+  const b64 = token.slice("BINTORO_PRESET:".length).replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const parsed = JSON.parse(new TextDecoder().decode(bytes));
+  if (!parsed || parsed.app !== "BINTORO" || !parsed.data || !Array.isArray(parsed.data.bands)) {
+    return null;
+  }
+  return parsed;
+}
+
+async function shareBintoroPreset(name, presetObj) {
+  const code = encodeBintoroPreset(name, presetObj);
+  const text = `Preset BINTORO - ${name || "Custom"}:\n${code}`;
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: `Preset BINTORO: ${name || "Custom"}`, text });
+      return;
+    } catch (_) {}
+  }
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); } catch (_) {}
+  }
+  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
+}
   function loadCustomPresetsDropdown() {
     const sel = el("presetSelect");
     if (!sel) return;
