@@ -389,14 +389,44 @@ jobs:
                           mags.put(db);
                       }
                       res.put("ok", true);
-                      res.put("binsDb", mags);
-                      call.resolve(res);
-                  } catch (Throwable t) {
-                      res.put("ok", false);
-                      call.resolve(res);
-                  }
+                  res.put("binsDb", mags);
+                  call.resolve(res);
+              } catch (Throwable t) {
+                  res.put("ok", false);
+                  res.put("reason", t.getClass().getSimpleName() + ":" + t.getMessage());
+                  call.resolve(res);
+              }
+          }
+              private String lastVisualizerError = "";
+
+              private boolean hasRecordAudioPermission() {
+                  Context ctx = getContext();
+                  if (ctx == null) return false;
+                  return ContextCompat.checkSelfPermission(
+                          ctx, Manifest.permission.RECORD_AUDIO
+                  ) == android.content.pm.PackageManager.PERMISSION_GRANTED;
               }
 
+              @PluginMethod
+              public void requestAudioPermission(PluginCall call) {
+                  if (hasRecordAudioPermission()) {
+                      call.resolve(new JSObject().put("granted", true));
+                      return;
+                  }
+                  requestPermissionForAlias("audio", call, "audioPermCallback");
+              }
+
+              @PermissionCallback
+              private void audioPermCallback(PluginCall call) {
+                  boolean granted = hasRecordAudioPermission();
+                  if (granted && fxEnabled) {
+                      attachVisualizerSafe(currentSessionId);
+                  }
+                  JSObject res = new JSObject();
+                  res.put("granted", granted);
+                  res.put("visualizer", visualizer != null);
+                  call.resolve(res);
+              }
               @PluginMethod
               public void release(PluginCall call) {
                   releaseEffects();
@@ -408,6 +438,10 @@ jobs:
 
               private void attachVisualizerSafe(int sessionId) {
                   releaseVisualizer();
+                  if (!hasRecordAudioPermission()) {
+                      lastVisualizerError = "no_record_audio_permission";
+                      return;
+                  }
                   try {
                       Visualizer v = new Visualizer(sessionId);
                       int[] range = Visualizer.getCaptureSizeRange();
@@ -416,8 +450,10 @@ jobs:
                       v.setScalingMode(Visualizer.SCALING_MODE_AS_PLAYED);
                       v.setEnabled(true);
                       visualizer = v;
-                  } catch (Throwable ignored) {
+                      lastVisualizerError = "";
+                  } catch (Throwable t) {
                       visualizer = null;
+                      lastVisualizerError = t.getClass().getSimpleName() + ":" + t.getMessage();
                   }
               }
 
