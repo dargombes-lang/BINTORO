@@ -1246,12 +1246,15 @@ document
     }
 
     if (!hasLiveWebRta && nativeRtaLive) {
+      let peakNative = -100;
       for (let i = 0; i < 32; i++) {
-        const prev = Number.isFinite(smoothRtaBins[i]) ? smoothRtaBins[i] : -95;
-        smoothRtaBins[i] = Math.max(prev - 0.65, -92);
-        bandEnergies[i] = smoothRtaBins[i];
+        const cur = Number.isFinite(smoothRtaBins[i]) ? smoothRtaBins[i] : -95;
+        const decayed = Math.max(cur - 0.35, -92);
+        smoothRtaBins[i] = decayed;
+        bandEnergies[i] = decayed;
+        if (decayed > peakNative) peakNative = decayed;
       }
-      rtaSource = "native-fallback";
+      rtaSource = peakNative > -90 ? "native-live" : "native-fallback";
     }
 
     if (!hasLiveWebRta && !nativeRtaLive) {
@@ -1281,6 +1284,7 @@ document
   const shouldUpdateDyn = nowMs - lastFbqCheckMs > 60;
   if (shouldUpdateDyn) lastFbqCheckMs = nowMs;
 
+  let dynChanged = false;
   ISO_FREQS.forEach((_, idx) => {
     const strip = el(`faderStrip_${idx}`);
     const isHot = engineRunning && fbqEnabled && bandEnergies[idx] > avgEnergy + 9.0 && bandEnergies[idx] > -56;
@@ -1290,11 +1294,18 @@ document
       if (led) led.classList.toggle("is-on", isHot);
     }
     if (shouldUpdateDyn) {
-      dynamicFbqOffsets[idx] = dynamicFbqOffsets[idx] * 0.75 + (isHot ? -2.2 : 0) * 0.25;
-      if (audioCtx && engineRunning) applySingleBandDSP(idx);
-      else if (nativeFxAttached && engineRunning) scheduleNativeFxSync();
+      const prevOff = dynamicFbqOffsets[idx];
+      const nextOff = prevOff * 0.75 + (isHot ? -2.2 : 0) * 0.25;
+      dynamicFbqOffsets[idx] = nextOff;
+      if (Math.abs(nextOff - prevOff) > 0.05) dynChanged = true;
+      if (audioCtx && engineRunning && Math.abs(nextOff - prevOff) > 0.05) {
+        applySingleBandDSP(idx);
+      }
     }
   });
+  if (shouldUpdateDyn && dynChanged && nativeFxAttached && engineRunning) {
+    scheduleNativeFxSync();
+  }
 
   for (let i = 0; i < 32; i++) {
     if (peakHoldEnabled && engineRunning) {
