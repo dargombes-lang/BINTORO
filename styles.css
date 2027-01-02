@@ -744,21 +744,47 @@ input[type="range"].hw-fader::-webkit-slider-thumb {
   width: 18px;
   height: 24px;
   border-radius: 2px;
-  background: radial-gradient(circle at 50% 50%, #3a0d12 0%, #1c0709 65%, transparent 70%),
+  background:
+    radial-gradient(circle at 50% 50%, #3a0d12 0%, #1c0709 45%, transparent 56%),
     linear-gradient(90deg, #1b1e24 0%, #3a404c 22%, #23272f 50%, #3a404c 78%, #15171c 100%);
   border: 1px solid #090a0c;
   box-shadow: 0 3px 6px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.3);
 }
 
 .fader-strip.fbq-hot #eq32Grid input[type="range"].hw-fader::-webkit-slider-thumb,
-.fader-strip.fbq-hot input[type="range"].hw-fader::-webkit-slider-thumb {
-  background: radial-gradient(circle at 50% 50%, #ff9aa4 0%, #ff1e32 45%, #8f000d 75%, transparent 80%),
+.fader-strip.fbq-hot input[type="range"].hw-fader::-webkit-slider-thumb,
+#eq32Grid .fader-strip.fbq-hot input[type="range"].hw-fader::-webkit-slider-thumb {
+  background:
+    radial-gradient(circle at 50% 50%, #ffffff 0%, #ff3b4e 36%, #990011 62%, transparent 72%),
     linear-gradient(90deg, #2b1418 0%, #522229 50%, #2b1418 100%);
-  box-shadow: 0 0 12px #ff2438, 0 2px 5px #000;
+  border-color: #ff4d5e;
+  box-shadow: 0 0 14px rgba(255, 36, 56, 0.95), 0 2px 5px #000;
 }
 
 .fader-strip.selected input[type="range"].hw-fader::-webkit-slider-thumb {
   border-color: #ff9d00;
+}
+
+/* LED merah terpisah di tengah jalur fader (opsional jika memakai elemen .fader-center-led) */
+.fader-center-led {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: #2a0c10;
+  border: 1px solid #4c1d24;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.fader-strip.fbq-hot .fader-center-led,
+.fader-center-led.is-on {
+  background: #ff2438;
+  border-color: #ffd0d5;
+  box-shadow: 0 0 10px #ff2438;
 }
 
 .freq-plate {
@@ -831,4 +857,3 @@ input[type="range"].hw-fader::-webkit-slider-thumb {
 .fader-strip.selected .rotary-knob.mini {
   border-color: #ff9d00;
 }
-```[cite: 5]
