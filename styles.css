@@ -178,20 +178,7 @@ body {
   box-shadow: 0 0 6px #ef4444;
 }
 
-/* Reset status OFF pada tombol POWER / DSP agar tidak tetap hijau */
-#engineBtn[data-active="0"],
-#engineBtn:not(.on):not(.active):not(.is-on):not(.active-green) {
-  background: #18202c !important;
-  border-color: #334155 !important;
-  color: #e2e8f0 !important;
-  box-shadow: none !important;
-}
 
-#engineBtn[data-active="0"] .btn-led,
-#engineBtn:not(.on):not(.active):not(.is-on):not(.active-green) .btn-led {
-  background: #475569 !important;
-  box-shadow: none !important;
-}
 
 .knob-unit {
   display: flex;
