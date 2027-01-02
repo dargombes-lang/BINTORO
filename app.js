@@ -1208,41 +1208,70 @@ async function ensureNativeAudioPermission(fx) {
           if (nativeFxAttached) scheduleNativeFxSync();
         }
       });
-    } else if (audioCtx && engineRunning && rtaAnalyser && testRunning) {
-      if (!rtaFreqData || rtaFreqData.length !== rtaAnalyser.frequencyBinCount) {
-        rtaFreqData = new Float32Array(rtaAnalyser.frequencyBinCount);
-      }
-      rtaAnalyser.getFloatFrequencyData(rtaFreqData);
-      const binSize = (audioCtx.sampleRate / 2) / rtaFreqData.length;
-      let avgEnergy = 0;
+    const bandEnergies = new Float32Array(32).fill(-95);
+let hasLiveWebRta = false;
 
-      ISO_FREQS.forEach((freq, idx) => {
-        const startBin = clamp(Math.floor((freq / 1.122) / binSize), 1, rtaFreqData.length - 1);
-        const endBin = clamp(Math.ceil((freq * 1.122) / binSize), startBin, rtaFreqData.length - 1);
-        let maxDb = -100;
-        for (let b = startBin; b <= endBin; b++) if (rtaFreqData[b] > maxDb) maxDb = rtaFreqData[b];
-        if (maxDb > -92) hasLiveWebRta = true;
-        smoothRtaBins[idx] = smoothRtaBins[idx] * 0.45 + maxDb * 0.55;
-        bandEnergies[idx] = smoothRtaBins[idx];
-        avgEnergy += bandEnergies[idx];
-      });
+if (audioCtx && engineRunning && rtaAnalyser) {
+  if (!rtaFreqData || rtaFreqData.length !== rtaAnalyser.frequencyBinCount) {
+    rtaFreqData = new Float32Array(rtaAnalyser.frequencyBinCount);
+  }
+  rtaAnalyser.getFloatFrequencyData(rtaFreqData);
+  const binSize = (audioCtx.sampleRate / 2) / rtaFreqData.length;
+  let avgEnergy = 0;
 
-      avgEnergy /= 32;
-      const nowMs = performance.now();
-      const shouldUpdateDyn = nowMs - lastFbqCheckMs > 60;
-      if (shouldUpdateDyn) lastFbqCheckMs = nowMs;
-      ISO_FREQS.forEach((_, idx) => {
-        const strip = el(`faderStrip_${idx}`);
-        const isHot = fbqEnabled && bandEnergies[idx] > avgEnergy + 9.0 && bandEnergies[idx] > -56;
-        if (strip) strip.classList.toggle("fbq-hot", isHot);
-        if (shouldUpdateDyn) {
-          dynamicFbqOffsets[idx] = dynamicFbqOffsets[idx] * 0.75 + (isHot ? -2.2 : 0) * 0.25;
-          if (audioCtx && engineRunning) applySingleBandDSP(idx);
-        }
-      });
-    } else if (!engineRunning) {
-      peakHoldBins.fill(-100);
-      smoothRtaBins.fill(-95);
+  ISO_FREQS.forEach((freq, idx) => {
+    const startBin = clamp(Math.floor((freq / 1.122) / binSize), 1, rtaFreqData.length - 1);
+    const endBin = clamp(Math.ceil((freq * 1.122) / binSize), startBin, rtaFreqData.length - 1);
+    let maxDb = -100;
+    for (let b = startBin; b <= endBin; b++) {
+      if (rtaFreqData[b] > maxDb) maxDb = rtaFreqData[b];
+    }
+    if (maxDb > -92) hasLiveWebRta = true;
+    smoothRtaBins[idx] = smoothRtaBins[idx] * 0.45 + maxDb * 0.55;
+    bandEnergies[idx] = smoothRtaBins[idx];
+    avgEnergy += bandEnergies[idx];
+  });
+
+  avgEnergy /= 32;
+  const nowMs = performance.now();
+  const shouldUpdateDyn = nowMs - lastFbqCheckMs > 60;
+  if (shouldUpdateDyn) lastFbqCheckMs = nowMs;
+
+  ISO_FREQS.forEach((_, idx) => {
+    const strip = el(`faderStrip_${idx}`);
+    const isHot = fbqEnabled && bandEnergies[idx] > avgEnergy + 9.0 && bandEnergies[idx] > -56;
+    if (strip) strip.classList.toggle("fbq-hot", isHot);
+    if (shouldUpdateDyn) {
+      dynamicFbqOffsets[idx] = dynamicFbqOffsets[idx] * 0.75 + (isHot ? -2.2 : 0) * 0.25;
+      if (audioCtx && engineRunning) applySingleBandDSP(idx);
+    }
+  });
+} else if (!engineRunning) {
+  peakHoldBins.fill(-100);
+  smoothRtaBins.fill(-95);
+}
+
+if (engineRunning && !hasLiveWebRta && nativeRtaLive) {
+  let avgEnergy = 0;
+  for (let i = 0; i < 32; i++) {
+    bandEnergies[i] = smoothRtaBins[i];
+    avgEnergy += bandEnergies[i];
+  }
+  avgEnergy /= 32;
+  const nowMs = performance.now();
+  const shouldUpdateDyn = nowMs - lastFbqCheckMs > 60;
+  if (shouldUpdateDyn) lastFbqCheckMs = nowMs;
+
+  ISO_FREQS.forEach((_, idx) => {
+    const strip = el(`faderStrip_${idx}`);
+    const isHot = fbqEnabled && bandEnergies[idx] > avgEnergy + 9.0 && bandEnergies[idx] > -56;
+    if (strip) strip.classList.toggle("fbq-hot", isHot);
+    if (shouldUpdateDyn) {
+      dynamicFbqOffsets[idx] = dynamicFbqOffsets[idx] * 0.75 + (isHot ? -2.2 : 0) * 0.25;
+      if (nativeFxAttached) scheduleNativeFxSync();
+    }
+  });
+}
     }
 
     if (engineRunning && !nativeRtaLive && !hasLiveWebRta) {
