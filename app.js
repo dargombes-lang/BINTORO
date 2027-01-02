@@ -38,6 +38,8 @@
   // Native BintoroAudioFx state
   let nativeFxAttached = false;
   let nativeFxTimer = null;
+  let nativeRtaPollTimer = null;
+  let nativeRtaLive = false;
 
   // Web Audio DSP Nodes (untuk Test Tone & visualisasi web)
   let preGainNode = null;
@@ -161,7 +163,6 @@
       const dynOffset = fbqEnabled ? dynamicFbqOffsets[idx] : 0;
       let g = clamp(b.gain + dynOffset, -eqRange, eqRange);
 
-      // Gabungkan karakter Sub Boost ke band bass bawah (< 110 Hz) untuk AudioFX native
       if (subBoostOn && b.freq <= subLpfFreq) {
         g += subBoostDb * 0.4;
       }
@@ -186,10 +187,54 @@
     }, 35);
   }
 
+  async function pollNativeVisualizerRta() {
+    const fx = getNativeFxPlugin();
+    if (!fx || !engineRunning || !nativeFxAttached) {
+      nativeRtaLive = false;
+      return;
+    }
+    try {
+      if (typeof fx.getRtaSnapshot !== "function") {
+        nativeRtaLive = false;
+        return;
+      }
+      const snap = await fx.getRtaSnapshot();
+      if (snap && snap.ok && Array.isArray(snap.binsDb) && snap.binsDb.length > 0) {
+        nativeRtaLive = true;
+        let maxDbAll = -100;
+        for (let i = 0; i < 32; i++) {
+          const srcIdx = Math.min(snap.binsDb.length - 1, Math.floor((i / 32) * snap.binsDb.length));
+          const db = clamp(Number(snap.binsDb[srcIdx] ?? -95), -95, -6);
+          smoothRtaBins[i] = smoothRtaBins[i] * 0.45 + db * 0.55;
+          if (smoothRtaBins[i] > maxDbAll) maxDbAll = smoothRtaBins[i];
+        }
+        if (!testRunning) {
+          lastOutDb = clamp(maxDbAll + 8, -95, 0);
+          updateLedBar("outLedSegments", lastOutDb);
+        }
+        return;
+      }
+    } catch (_) {}
+    nativeRtaLive = false;
+  }
+
+  function startNativeVisualizerRta() {
+    if (nativeRtaPollTimer) return;
+    nativeRtaPollTimer = setInterval(pollNativeVisualizerRta, 50);
+  }
+
+  function stopNativeVisualizerRta() {
+    nativeRtaLive = false;
+    if (!nativeRtaPollTimer) return;
+    clearInterval(nativeRtaPollTimer);
+    nativeRtaPollTimer = null;
+  }
+
   async function attachNativeAudioFx() {
     const fx = getNativeFxPlugin();
     if (!fx) {
       nativeFxAttached = false;
+      stopNativeVisualizerRta();
       updateAutoPhoneStatus("Mode Browser / Web Audio DSP");
       return false;
     }
@@ -205,16 +250,20 @@
       await fx.setMasterGain({ gainDb: Number(effectiveMaster.toFixed(1)) });
 
       if (nativeFxAttached) {
+        startNativeVisualizerRta();
         const info = [];
         if (res.equalizer) info.push(`EQ ${res.bands || ""}b`);
         if (res.dynamicsProcessing) info.push("DynProc");
+        if (res.visualizer) info.push("RTA Live");
         updateAutoPhoneStatus(`Native AudioFX Aktif (${info.join(" + ")})`);
       } else {
+        stopNativeVisualizerRta();
         updateAutoPhoneStatus("Native AudioFX fallback (perangkat membatasi session 0)");
       }
       return nativeFxAttached;
     } catch (err) {
       nativeFxAttached = false;
+      stopNativeVisualizerRta();
       updateAutoPhoneStatus(`AudioFX error: ${err?.message || err}`);
       return false;
     }
@@ -223,6 +272,7 @@
   async function releaseNativeAudioFx() {
     const fx = getNativeFxPlugin();
     nativeFxAttached = false;
+    stopNativeVisualizerRta();
     if (!fx) return;
     try {
       await fx.setEnabled({ enabled: false });
@@ -839,6 +889,7 @@
       }
     }
     if (!engineRunning) {
+      stopNativeVisualizerRta();
       peakHoldBins.fill(-100);
       smoothRtaBins.fill(-95);
       lastOutDb = -100;
@@ -1058,7 +1109,7 @@
   }
 
   function processMeterAndGate() {
-    if (audioCtx && engineRunning && inAnalyser && outAnalyser) {
+    if (audioCtx && engineRunning && inAnalyser && outAnalyser && testRunning) {
       inAnalyser.getFloatTimeDomainData(inTimeData);
       outAnalyser.getFloatTimeDomainData(outTimeData);
       const inDb = computeRmsDb(inTimeData);
@@ -1085,6 +1136,11 @@
         const gr = compEnabled ? compNode.reduction : 0;
         el("compGrBadge").textContent = `GR: ${gr.toFixed(1)} dB`;
         el("compGrBadge").className = gr < -0.2 ? "dyn-status-pill comp-active" : "dyn-status-pill";
+      }
+    } else if (engineRunning && nativeRtaLive) {
+      updateLedBar("inLedSegments", -100);
+      if (el("dbReadout")) {
+        el("dbReadout").textContent = `IN: -inf dB | OUT: ${lastOutDb <= -95 ? "-inf" : lastOutDb.toFixed(1)} dB`;
       }
     } else if (!engineRunning) {
       updateLedBar("inLedSegments", -100);
@@ -1119,7 +1175,26 @@
     const bandEnergies = new Float32Array(32).fill(-95);
     let hasLiveWebRta = false;
 
-    if (audioCtx && engineRunning && rtaAnalyser) {
+    if (engineRunning && nativeRtaLive) {
+      let avgEnergy = 0;
+      for (let i = 0; i < 32; i++) {
+        bandEnergies[i] = smoothRtaBins[i];
+        avgEnergy += bandEnergies[i];
+      }
+      avgEnergy /= 32;
+      const nowMs = performance.now();
+      const shouldUpdateDyn = nowMs - lastFbqCheckMs > 60;
+      if (shouldUpdateDyn) lastFbqCheckMs = nowMs;
+      ISO_FREQS.forEach((_, idx) => {
+        const strip = el(`faderStrip_${idx}`);
+        const isHot = fbqEnabled && bandEnergies[idx] > avgEnergy + 9.0 && bandEnergies[idx] > -56;
+        if (strip) strip.classList.toggle("fbq-hot", isHot);
+        if (shouldUpdateDyn) {
+          dynamicFbqOffsets[idx] = dynamicFbqOffsets[idx] * 0.75 + (isHot ? -2.2 : 0) * 0.25;
+          if (nativeFxAttached) scheduleNativeFxSync();
+        }
+      });
+    } else if (audioCtx && engineRunning && rtaAnalyser && testRunning) {
       if (!rtaFreqData || rtaFreqData.length !== rtaAnalyser.frequencyBinCount) {
         rtaFreqData = new Float32Array(rtaAnalyser.frequencyBinCount);
       }
@@ -1156,7 +1231,7 @@
       smoothRtaBins.fill(-95);
     }
 
-    if (engineRunning && !hasLiveWebRta) {
+    if (engineRunning && !nativeRtaLive && !hasLiveWebRta) {
       const t = performance.now() * 0.004;
       for (let i = 0; i < 32; i++) {
         const b = bands[i];
