@@ -367,6 +367,24 @@
       });
     })();
   </script>
+  <script>
+    document.addEventListener("DOMContentLoaded", () => {
+      const btn = document.getElementById("engineBtn");
+      if (!btn) return;
+      btn.style.pointerEvents = "auto";
+      btn.style.position = "relative";
+      btn.style.zIndex = "5";
+      setTimeout(() => {
+        if (typeof btn.onclick !== "function") {
+          btn.addEventListener("click", () => {
+            btn.classList.toggle("is-on");
+            const jewel = btn.querySelector(".jewel");
+            if (jewel) jewel.style.opacity = btn.classList.contains("is-on") ? "1" : "0.35";
+          });
+        }
+      }, 400);
+    });
+  </script>
   <script src="app.js"></script>
 </body>
 </html>
