@@ -215,6 +215,11 @@
         return;
       }
     } catch (_) {}
+    if (snap && !snap.ok) {
+      nativeRtaLive = false;
+      updateAutoPhoneStatus(`RTA Fallback (${snap.reason || "Visualizer blocked"})`);
+      return;
+    }
     nativeRtaLive = false;
   }
 
@@ -229,7 +234,15 @@
     clearInterval(nativeRtaPollTimer);
     nativeRtaPollTimer = null;
   }
-
+async function ensureNativeAudioPermission(fx) {
+  if (!fx || typeof fx.requestAudioPermission !== "function") return true;
+  try {
+    const perm = await fx.requestAudioPermission();
+    return Boolean(perm?.granted);
+  } catch (_) {
+    return false;
+  }
+}
   async function attachNativeAudioFx() {
     const fx = getNativeFxPlugin();
     if (!fx) {
@@ -239,6 +252,7 @@
       return false;
     }
     try {
+      await ensureNativeAudioPermission(fx);
       const res = await fx.attachSession({ sessionId: 0 });
       nativeFxAttached = res?.status === "attached";
       await fx.setEnabled({ enabled: true });
