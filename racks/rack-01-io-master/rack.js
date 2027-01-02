@@ -35,6 +35,49 @@ export function initRack01(ctx = {}) {
 
   lockAutoRouting();
 
+  const syncEnginePowerBtn = (isOn) => {
+    const engineBtn = root.querySelector("#engineBtn") || document.getElementById("engineBtn");
+    if (!engineBtn) return;
+
+    const active = Boolean(isOn);
+    engineBtn.dataset.powerState = active ? "on" : "off";
+    engineBtn.dataset.active = active ? "1" : "0";
+    engineBtn.setAttribute("aria-pressed", String(active));
+
+    engineBtn.classList.toggle("is-on", active);
+    engineBtn.classList.toggle("active-green", active);
+    engineBtn.classList.toggle("on", active);
+    engineBtn.classList.toggle("active-red", !active);
+  };
+
+  const onEngineStateUpdated = (ev) => {
+    const detail = ev?.detail ?? {};
+    const engineBtn = root.querySelector("#engineBtn") || document.getElementById("engineBtn");
+    const isOn =
+      typeof detail.enabled === "boolean"
+        ? detail.enabled
+        : typeof detail.active === "boolean"
+          ? detail.active
+          : engineBtn?.dataset.active === "1";
+
+    syncEnginePowerBtn(isOn);
+  };
+
+  window.addEventListener("bintoro:engine-state", onEngineStateUpdated);
+  window.addEventListener("bintoro:dsp-state", onEngineStateUpdated);
+
+  const initialEngineBtn = root.querySelector("#engineBtn") || document.getElementById("engineBtn");
+  if (initialEngineBtn) {
+    const initialOn =
+      initialEngineBtn.dataset.powerState === "on" ||
+      initialEngineBtn.dataset.active === "1" ||
+      initialEngineBtn.getAttribute("aria-pressed") === "true" ||
+      initialEngineBtn.classList.contains("is-on") ||
+      initialEngineBtn.classList.contains("active-green") ||
+      initialEngineBtn.classList.contains("on");
+    syncEnginePowerBtn(initialOn);
+  }
+
   const onSampleRateUpdated = (ev) => {
     const srBadge = root.querySelector("#srBadge");
     const sr = ev?.detail?.sampleRate;
@@ -57,9 +100,12 @@ export function initRack01(ctx = {}) {
     root,
     ctx,
     lockAutoRouting,
+    syncEnginePowerBtn,
     destroy: () => {
       window.removeEventListener("bintoro:sr-updated", onSampleRateUpdated);
       window.removeEventListener("bintoro:led-mode", onLedModeUpdated);
+      window.removeEventListener("bintoro:engine-state", onEngineStateUpdated);
+      window.removeEventListener("bintoro:dsp-state", onEngineStateUpdated);
     },
   };
 }
