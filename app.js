@@ -1667,9 +1667,25 @@ if (el("importPresetBtn")) {
     loadCustomPresetsDropdown();
     if (el("presetSelect")) el("presetSelect").value = `custom:${name}`;
     applyPreset(`custom:${name}`);
-  };
-}
+  };}
+  let consoleZoom = 1;
+const CONSOLE_ZOOM_MIN = 0.65;
+const CONSOLE_ZOOM_MAX = 1.6;
+
+function setConsoleZoom(nextZoom) {
+  consoleZoom = clamp(Number(nextZoom.toFixed(2)), CONSOLE_ZOOM_MIN, CONSOLE_ZOOM_MAX);
+  const target = document.querySelector(".console-chassis") || document.body;
+  if (target) {
+    target.style.transformOrigin = "top center";
+    target.style.transform = `scale(${consoleZoom})`;
+    target.style.width = `${(100 / consoleZoom).toFixed(2)}%`;
   }
+  if (el("zoomVal")) el("zoomVal").textContent = `${Math.round(consoleZoom * 100)}%`;
+}
+}
+ if (el("zoomOutBtn")) el("zoomOutBtn").onclick = () => setConsoleZoom(consoleZoom - 0.1);
+if (el("zoomInBtn")) el("zoomInBtn").onclick = () => setConsoleZoom(consoleZoom + 0.1);
+if (el("zoomResetBtn")) el("zoomResetBtn").onclick = () => setConsoleZoom(1); }
 
   function initApp() {
     buildLedMeters();
