@@ -75,6 +75,17 @@
           <input type="text" class="hw-input" id="customPresetName" placeholder="Simpan preset baru..." />
           <button type="button" class="hw-btn" id="savePresetBtn">STORE</button>
         </div>
+        <div class="inline-row" style="margin-top: 6px; flex-wrap: wrap;">
+          <button type="button" class="hw-btn active-green" id="sharePresetBtn">SHARE</button>
+          <button type="button" class="hw-btn" id="importPresetBtn">IMPORT</button>
+          <div class="zoom-controls" style="display: inline-flex; align-items: center; gap: 4px; margin-left: auto;">
+            <button type="button" class="hw-btn" id="zoomOutBtn">-</button>
+            <span id="zoomVal" style="font-size: 10px; font-weight: 800; min-width: 38px; text-align: center;">100%</span>
+            <button type="button" class="hw-btn" id="zoomInBtn">+</button>
+            <button type="button" class="hw-btn" id="zoomResetBtn">100%</button>
+          </div>
+        </div>
+        <div id="presetListContainer" class="preset-list-container" style="margin-top: 6px; display: flex; flex-direction: column; gap: 4px;"></div>
       </div>
 
       <!-- Hidden compatibility controls so app.js queries never throw -->
