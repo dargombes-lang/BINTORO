@@ -906,7 +906,9 @@ async function ensureNativeAudioPermission(fx) {
     updateLogoRhythmLeds(-100);
     drawEqAndRta();
     drawLogoRta();
-
+document
+      .querySelectorAll(".fader-strip.fbq-hot, .fader-center-led.is-on")
+      .forEach((node) => node.classList.remove("fbq-hot", "is-on"));
     window.dispatchEvent(
       new CustomEvent("bintoro:mix-rta", {
         detail: {
