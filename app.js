@@ -1133,49 +1133,66 @@ async function ensureNativeAudioPermission(fx) {
   }
 
   function processMeterAndGate() {
-    if (audioCtx && engineRunning && inAnalyser && outAnalyser && testRunning) {
-      inAnalyser.getFloatTimeDomainData(inTimeData);
-      outAnalyser.getFloatTimeDomainData(outTimeData);
-      const inDb = computeRmsDb(inTimeData);
-      const outDb = computeRmsDb(outTimeData);
-      lastOutDb = outDb;
-      updateLedBar("inLedSegments", inDb);
-      updateLedBar("outLedSegments", outDb);
-      if (el("dbReadout")) {
-        el("dbReadout").textContent = `IN: ${inDb <= -95 ? "-inf" : inDb.toFixed(1)} dB | OUT: ${outDb <= -95 ? "-inf" : outDb.toFixed(1)} dB`;
-      }
-      const now = audioCtx.currentTime;
-      const badge = el("gateStateBadge");
-      if (!gateEnabled) {
-        gateGainNode.gain.setTargetAtTime(1, now, 0.01);
-        if (badge) { badge.textContent = "GATE BYPASS"; badge.className = "dyn-status-pill"; }
-      } else if (inDb >= gateThreshDb) {
-        gateGainNode.gain.setTargetAtTime(1, now, Math.max(0.001, gateAttackMs / 1000));
-        if (badge) { badge.textContent = "GATE OPEN"; badge.className = "dyn-status-pill gate-open"; }
-      } else {
-        gateGainNode.gain.setTargetAtTime(0, now, Math.max(0.01, gateReleaseMs / 1000));
-        if (badge) { badge.textContent = "GATE CLOSED"; badge.className = "dyn-status-pill"; }
-      }
-      if (compNode && el("compGrBadge")) {
-        const gr = compEnabled ? compNode.reduction : 0;
-        el("compGrBadge").textContent = `GR: ${gr.toFixed(1)} dB`;
-        el("compGrBadge").className = gr < -0.2 ? "dyn-status-pill comp-active" : "dyn-status-pill";
-      }
-    } else if (engineRunning && nativeRtaLive) {
-      updateLedBar("inLedSegments", -100);
-      if (el("dbReadout")) {
-        el("dbReadout").textContent = `IN: -inf dB | OUT: ${lastOutDb <= -95 ? "-inf" : lastOutDb.toFixed(1)} dB`;
-      }
-    } else if (!engineRunning) {
-      updateLedBar("inLedSegments", -100);
-      updateLedBar("outLedSegments", -100);
-      if (el("dbReadout")) el("dbReadout").textContent = "IN: -inf dB | OUT: -inf dB";
+  if (audioCtx && engineRunning && inAnalyser && outAnalyser && testRunning) {
+    inAnalyser.getFloatTimeDomainData(inTimeData);
+    outAnalyser.getFloatTimeDomainData(outTimeData);
+    const inDb = computeRmsDb(inTimeData);
+    const outDb = computeRmsDb(outTimeData);
+    lastOutDb = outDb;
+    updateLedBar("inLedSegments", inDb);
+    updateLedBar("outLedSegments", outDb);
+    if (el("dbReadout")) {
+      el("dbReadout").textContent = `IN: ${inDb <= -95 ? "-inf" : inDb.toFixed(1)} dB | OUT: ${outDb <= -95 ? "-inf" : outDb.toFixed(1)} dB`;
     }
-    drawEqAndRta();
-    drawLogoRta();
-    updateLogoRhythmLeds(lastOutDb);
-    requestAnimationFrame(processMeterAndGate);
+    const now = audioCtx.currentTime;
+    const badge = el("gateStateBadge");
+    if (!gateEnabled) {
+      gateGainNode.gain.setTargetAtTime(1, now, 0.01);
+      if (badge) {
+        badge.textContent = "GATE BYPASS";
+        badge.className = "dyn-status-pill";
+      }
+    } else if (inDb >= gateThreshDb) {
+      gateGainNode.gain.setTargetAtTime(1, now, Math.max(0.001, gateAttackMs / 1000));
+      if (badge) {
+        badge.textContent = "GATE OPEN";
+        badge.className = "dyn-status-pill gate-open";
+      }
+    } else {
+      gateGainNode.gain.setTargetAtTime(0, now, Math.max(0.01, gateReleaseMs / 1000));
+      if (badge) {
+        badge.textContent = "GATE CLOSED";
+        badge.className = "dyn-status-pill";
+      }
+    }
+    if (compNode && el("compGrBadge")) {
+      const gr = compEnabled ? compNode.reduction : 0;
+      el("compGrBadge").textContent = `GR: ${gr.toFixed(1)} dB`;
+      el("compGrBadge").className = gr < -0.2 ? "dyn-status-pill comp-active" : "dyn-status-pill";
+    }
+  } else if (engineRunning && nativeRtaLive) {
+    let peakDb = -100;
+    for (let i = 0; i < smoothRtaBins.length; i++) {
+      if (smoothRtaBins[i] > peakDb) peakDb = smoothRtaBins[i];
+    }
+    const nativeInDb = peakDb <= -92 ? -100 : clamp(peakDb + 4, -95, 0);
+    updateLedBar("inLedSegments", nativeInDb);
+    if (el("dbReadout")) {
+      const inTxt = nativeInDb <= -95 ? "-inf" : nativeInDb.toFixed(1);
+      const outTxt = lastOutDb <= -95 ? "-inf" : lastOutDb.toFixed(1);
+      el("dbReadout").textContent = `IN: ${inTxt} dB | OUT: ${outTxt} dB`;
+    }
+  } else if (!engineRunning) {
+    updateLedBar("inLedSegments", -100);
+    updateLedBar("outLedSegments", -100);
+    if (el("dbReadout")) el("dbReadout").textContent = "IN: -inf dB | OUT: -inf dB";
   }
+
+  drawEqAndRta();
+  drawLogoRta();
+  updateLogoRhythmLeds(lastOutDb);
+  requestAnimationFrame(processMeterAndGate);
+}
 
   function drawEqAndRta() {
     const canvas = el("eqCanvas");
