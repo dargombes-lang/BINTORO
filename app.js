@@ -1355,6 +1355,20 @@ if (engineRunning && !hasLiveWebRta && nativeRtaLive) {
           ctx.fillRect(i * barSlot + gapOffset, py - 2, barWidth, 2.5);
         }
       }
+      const mixRtaBins =
+    engineRunning && rtaEnabled
+      ? Float32Array.from(smoothRtaBins)
+      : new Float32Array(32).fill(-120);
+
+  window.dispatchEvent(
+    new CustomEvent("bintoro:mix-rta", {
+      detail: {
+        binsDb: mixRtaBins,
+        sampleRate: audioCtx?.sampleRate || 48000,
+        source: hasLiveWebRta ? "web-master" : nativeRtaLive ? "native-fallback" : "idle",
+      },
+    })
+  );
     }
   }
 
