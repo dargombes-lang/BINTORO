@@ -96,16 +96,49 @@ export function initRack01(ctx = {}) {
   };
   window.addEventListener("bintoro:led-mode", onLedModeUpdated);
 
+  const rtaCanvas = root.querySelector("#logoRtaCanvas") || document.getElementById("logoRtaCanvas");
+  const rtaCtx = rtaCanvas?.getContext("2d") || null;
+  let latestBinsDb = null;
+
+  const drawMixRta = (binsDb) => {
+    if (!rtaCanvas || !rtaCtx || !binsDb?.length) return;
+    const w = rtaCanvas.width;
+    const h = rtaCanvas.height;
+    rtaCtx.clearRect(0, 0, w, h);
+
+    const bars = 32;
+    const step = Math.max(1, Math.floor(binsDb.length / bars));
+    const barW = w / bars;
+
+    for (let i = 0; i < bars; i++) {
+      const db = binsDb[i * step] ?? -120;
+      const ratio = Math.max(0, Math.min(1, (db + 72) / 72));
+      const barH = ratio * h;
+      rtaCtx.fillStyle = ratio > 0.85 ? "#ef4444" : ratio > 0.6 ? "#f59e0b" : "#22c55e";
+      rtaCtx.fillRect(i * barW + 1, h - barH, Math.max(1, barW - 2), barH);
+    }
+  };
+
+  const onMixRtaFrame = (ev) => {
+    const binsDb = ev?.detail?.binsDb;
+    if (!binsDb) return;
+    latestBinsDb = binsDb;
+    drawMixRta(latestBinsDb);
+  };
+  window.addEventListener("bintoro:mix-rta", onMixRtaFrame);
+
   return {
     root,
     ctx,
     lockAutoRouting,
     syncEnginePowerBtn,
+    drawMixRta,
     destroy: () => {
       window.removeEventListener("bintoro:sr-updated", onSampleRateUpdated);
       window.removeEventListener("bintoro:led-mode", onLedModeUpdated);
       window.removeEventListener("bintoro:engine-state", onEngineStateUpdated);
       window.removeEventListener("bintoro:dsp-state", onEngineStateUpdated);
+      window.removeEventListener("bintoro:mix-rta", onMixRtaFrame);
     },
   };
 }
