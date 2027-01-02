@@ -1197,109 +1197,168 @@ document
 }
 
   function drawEqAndRta() {
-    const canvas = el("eqCanvas");
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.clearRect(0, 0, w, h);
+  const canvas = el("eqCanvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
 
-    ctx.strokeStyle = "#1c222b";
-    ctx.lineWidth = 1;
-    for (let g = -12; g <= 12; g += 6) {
-      const y = h / 2 - (g / eqRange) * (h * 0.4);
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-    }
-
-    const minLog = Math.log10(16);
-    const maxLog = Math.log10(22000);
-    const freqToX = (f) => ((Math.log10(clamp(f, 16, 22000)) - minLog) / (maxLog - minLog)) * w;
-
-    const bandEnergies = new Float32Array(32).fill(-95);
-    let hasLiveWebRta = false;
-
-    if (engineRunning && nativeRtaLive) {
-      let avgEnergy = 0;
-      for (let i = 0; i < 32; i++) {
-        bandEnergies[i] = smoothRtaBins[i];
-        avgEnergy += bandEnergies[i];
-      }
-      avgEnergy /= 32;
-      const nowMs = performance.now();
-      const shouldUpdateDyn = nowMs - lastFbqCheckMs > 60;
-      if (shouldUpdateDyn) lastFbqCheckMs = nowMs;
-      ISO_FREQS.forEach((_, idx) => {
-        const strip = el(`faderStrip_${idx}`);
-        const isHot = fbqEnabled && bandEnergies[idx] > avgEnergy + 9.0 && bandEnergies[idx] > -56;
-        if (strip) strip.classList.toggle("fbq-hot", isHot);
-        if (shouldUpdateDyn) {
-          dynamicFbqOffsets[idx] = dynamicFbqOffsets[idx] * 0.75 + (isHot ? -2.2 : 0) * 0.25;
-          if (nativeFxAttached) scheduleNativeFxSync();
-        }
-      });
-    const bandEnergies = new Float32Array(32).fill(-95);
-let hasLiveWebRta = false;
-
-if (audioCtx && engineRunning && rtaAnalyser) {
-  if (!rtaFreqData || rtaFreqData.length !== rtaAnalyser.frequencyBinCount) {
-    rtaFreqData = new Float32Array(rtaAnalyser.frequencyBinCount);
+  ctx.strokeStyle = "#1c222b";
+  ctx.lineWidth = 1;
+  for (let g = -12; g <= 12; g += 6) {
+    const y = h / 2 - (g / eqRange) * (h * 0.4);
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
   }
-  rtaAnalyser.getFloatFrequencyData(rtaFreqData);
-  const binSize = (audioCtx.sampleRate / 2) / rtaFreqData.length;
-  let avgEnergy = 0;
 
-  ISO_FREQS.forEach((freq, idx) => {
-    const startBin = clamp(Math.floor((freq / 1.122) / binSize), 1, rtaFreqData.length - 1);
-    const endBin = clamp(Math.ceil((freq * 1.122) / binSize), startBin, rtaFreqData.length - 1);
-    let maxDb = -100;
-    for (let b = startBin; b <= endBin; b++) {
-      if (rtaFreqData[b] > maxDb) maxDb = rtaFreqData[b];
+  const minLog = Math.log10(16);
+  const maxLog = Math.log10(22000);
+  const freqToX = (f) => ((Math.log10(clamp(f, 16, 22000)) - minLog) / (maxLog - minLog)) * w;
+
+  const bandEnergies = new Float32Array(32).fill(-95);
+  let hasLiveWebRta = false;
+
+  if (audioCtx && engineRunning && rtaAnalyser) {
+    if (!rtaFreqData || rtaFreqData.length !== rtaAnalyser.frequencyBinCount) {
+      rtaFreqData = new Float32Array(rtaAnalyser.frequencyBinCount);
     }
-    if (maxDb > -92) hasLiveWebRta = true;
-    smoothRtaBins[idx] = smoothRtaBins[idx] * 0.45 + maxDb * 0.55;
-    bandEnergies[idx] = smoothRtaBins[idx];
-    avgEnergy += bandEnergies[idx];
-  });
+    rtaAnalyser.getFloatFrequencyData(rtaFreqData);
+    const binSize = (audioCtx.sampleRate / 2) / rtaFreqData.length;
+    ISO_FREQS.forEach((freq, idx) => {
+      const startBin = clamp(Math.floor((freq / 1.122) / binSize), 1, rtaFreqData.length - 1);
+      const endBin = clamp(Math.ceil((freq * 1.122) / binSize), startBin, rtaFreqData.length - 1);
+      let maxDb = -100;
+      for (let b = startBin; b <= endBin; b++) {
+        if (rtaFreqData[b] > maxDb) maxDb = rtaFreqData[b];
+      }
+      if (maxDb > -92) hasLiveWebRta = true;
+      smoothRtaBins[idx] = smoothRtaBins[idx] * 0.45 + maxDb * 0.55;
+      bandEnergies[idx] = smoothRtaBins[idx];
+    });
+  } else if (engineRunning && nativeRtaLive) {
+    for (let i = 0; i < 32; i++) {
+      bandEnergies[i] = smoothRtaBins[i];
+    }
+  } else if (engineRunning) {
+    const t = performance.now() * 0.004;
+    for (let i = 0; i < 32; i++) {
+      const b = bands[i];
+      const eqLevel = eqBypassed || b.muted ? 0 : clamp((b.gain + eqRange) / (eqRange * 2), 0.05, 1);
+      const wave = 0.2 + 0.14 * Math.sin(t + i * 0.45);
+      const simDb = -82 + clamp(eqLevel * 40 + wave * 26, 0, 66);
+      smoothRtaBins[i] = smoothRtaBins[i] * 0.72 + simDb * 0.28;
+      bandEnergies[i] = smoothRtaBins[i];
+    }
+  } else {
+    peakHoldBins.fill(-100);
+    smoothRtaBins.fill(-95);
+  }
 
+  let avgEnergy = 0;
+  for (let i = 0; i < 32; i++) avgEnergy += bandEnergies[i];
   avgEnergy /= 32;
+
   const nowMs = performance.now();
   const shouldUpdateDyn = nowMs - lastFbqCheckMs > 60;
   if (shouldUpdateDyn) lastFbqCheckMs = nowMs;
 
   ISO_FREQS.forEach((_, idx) => {
     const strip = el(`faderStrip_${idx}`);
-    const isHot = fbqEnabled && bandEnergies[idx] > avgEnergy + 9.0 && bandEnergies[idx] > -56;
-    if (strip) strip.classList.toggle("fbq-hot", isHot);
+    const isHot = engineRunning && fbqEnabled && bandEnergies[idx] > avgEnergy + 9.0 && bandEnergies[idx] > -56;
+    if (strip) {
+      strip.classList.toggle("fbq-hot", isHot);
+      const led = strip.querySelector(".fader-center-led");
+      if (led) led.classList.toggle("is-on", isHot);
+    }
     if (shouldUpdateDyn) {
       dynamicFbqOffsets[idx] = dynamicFbqOffsets[idx] * 0.75 + (isHot ? -2.2 : 0) * 0.25;
       if (audioCtx && engineRunning) applySingleBandDSP(idx);
+      else if (nativeFxAttached && engineRunning) scheduleNativeFxSync();
     }
   });
-} else if (!engineRunning) {
-  peakHoldBins.fill(-100);
-  smoothRtaBins.fill(-95);
-}
 
-if (engineRunning && !hasLiveWebRta && nativeRtaLive) {
-  let avgEnergy = 0;
   for (let i = 0; i < 32; i++) {
-    bandEnergies[i] = smoothRtaBins[i];
-    avgEnergy += bandEnergies[i];
-  }
-  avgEnergy /= 32;
-  const nowMs = performance.now();
-  const shouldUpdateDyn = nowMs - lastFbqCheckMs > 60;
-  if (shouldUpdateDyn) lastFbqCheckMs = nowMs;
-
-  ISO_FREQS.forEach((_, idx) => {
-    const strip = el(`faderStrip_${idx}`);
-    const isHot = fbqEnabled && bandEnergies[idx] > avgEnergy + 9.0 && bandEnergies[idx] > -56;
-    if (strip) strip.classList.toggle("fbq-hot", isHot);
-    if (shouldUpdateDyn) {
-      dynamicFbqOffsets[idx] = dynamicFbqOffsets[idx] * 0.75 + (isHot ? -2.2 : 0) * 0.25;
-      if (nativeFxAttached) scheduleNativeFxSync();
+    if (peakHoldEnabled && engineRunning) {
+      peakHoldBins[i] = Math.max(peakHoldBins[i] - 0.16, bandEnergies[i]);
+    } else {
+      peakHoldBins[i] = bandEnergies[i];
     }
+  }
+
+  ctx.beginPath();
+  bands.forEach((b, idx) => {
+    const x = freqToX(b.freq);
+    const g = eqBypassed || b.muted ? 0 : b.gain;
+    const y = h / 2 - (g / eqRange) * (h * 0.38);
+    if (idx === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
   });
+  ctx.strokeStyle = "#f59e0b";
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  if (rtaEnabled && engineRunning) {
+    const mode = RTA_MODES[rtaModeIndex];
+    const barSlot = w / 32;
+    const barWidth = barSlot * 0.68;
+    const gapOffset = (barSlot - barWidth) / 2;
+    if (mode === "curve") {
+      const pts = ISO_FREQS.map((freq, idx) => ({
+        x: freqToX(freq),
+        y: h - 10 - clamp((bandEnergies[idx] + 86) / 76, 0, 1) * (h - 22),
+      }));
+      ctx.beginPath();
+      pts.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
+      ctx.strokeStyle = "#18e65a";
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    } else if (mode === "dots") {
+      for (let i = 0; i < 32; i++) {
+        const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
+        const y = h - 6 - norm * (h - 18);
+        ctx.fillStyle = "#18e65a";
+        ctx.beginPath();
+        ctx.arc(i * barSlot + barSlot / 2, y, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (mode === "mirror") {
+      for (let i = 0; i < 32; i++) {
+        const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
+        const halfH = norm * (h * 0.44);
+        ctx.fillStyle = "#18e65a";
+        ctx.fillRect(i * barSlot + gapOffset, h / 2 - halfH, barWidth, halfH * 2);
+      }
+    } else {
+      for (let i = 0; i < 32; i++) {
+        const norm = clamp((bandEnergies[i] + 86) / 76, 0, 1);
+        const barH = norm * (h - 18);
+        ctx.fillStyle = mode === "led-bar" ? "#22c55e" : "#18e65a";
+        ctx.fillRect(i * barSlot + gapOffset, h - 6 - barH, barWidth, barH);
+      }
+    }
+    if (peakHoldEnabled) {
+      ctx.fillStyle = "#fbbf24";
+      for (let i = 0; i < 32; i++) {
+        const pNorm = clamp((peakHoldBins[i] + 86) / 76, 0, 1);
+        const py = h - 6 - pNorm * (h - 18);
+        ctx.fillRect(i * barSlot + gapOffset, py - 2, barWidth, 2.5);
+      }
+    }
+  }
+
+  const mixRtaBins = engineRunning && rtaEnabled ? Float32Array.from(smoothRtaBins) : new Float32Array(32).fill(-120);
+  window.dispatchEvent(
+    new CustomEvent("bintoro:mix-rta", {
+      detail: {
+        binsDb: mixRtaBins,
+        sampleRate: audioCtx?.sampleRate || 48000,
+        source: hasLiveWebRta ? "web-master" : nativeRtaLive ? "native-fallback" : "idle",
+      },
+    })
+  );
 }
     }
 
