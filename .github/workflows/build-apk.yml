@@ -232,7 +232,8 @@ jobs:
               private Equalizer equalizer;
               private DynamicsProcessing dynProc;
               private Visualizer visualizer;
-
+              private boolean fxEnabled = false;
+              private int currentSessionId = 0;
               @PluginMethod
               public void attachSession(PluginCall call) {
                   int sessionId = call.getInt("sessionId", 0);
