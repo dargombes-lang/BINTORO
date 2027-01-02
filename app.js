@@ -1457,7 +1457,44 @@ async function shareBintoroPreset(name, presetObj) {
       sel.appendChild(opt);
     });
   }
+function renderPresetShareList() {
+  const host = el("presetListContainer") || el("customPresetList");
+  if (!host) return;
+  const saved = getAllSavedPresets();
+  const names = Object.keys(saved);
+  host.innerHTML = "";
+  if (!names.length) {
+    host.innerHTML = '<div class="preset-empty">Belum ada preset tersimpan.</div>';
+    return;
+  }
 
+  names.forEach((name) => {
+    const row = document.createElement("div");
+    row.className = "preset-item-row";
+
+    const title = document.createElement("span");
+    title.className = "preset-item-name";
+    title.textContent = name;
+
+    const loadBtn = document.createElement("button");
+    loadBtn.type = "button";
+    loadBtn.className = "hw-btn";
+    loadBtn.textContent = "Load";
+    loadBtn.onclick = () => {
+      if (el("presetSelect")) el("presetSelect").value = `custom:${name}`;
+      applyPreset(`custom:${name}`);
+    };
+
+    const shareBtn = document.createElement("button");
+    shareBtn.type = "button";
+    shareBtn.className = "hw-btn active-green";
+    shareBtn.textContent = "Share";
+    shareBtn.onclick = () => shareBintoroPreset(name, saved[name]);
+
+    row.append(title, loadBtn, shareBtn);
+    host.appendChild(row);
+  });
+}
   function applyPreset(val) {
     dynamicFbqOffsets.fill(0);
     if (val && val.startsWith("custom:")) {
